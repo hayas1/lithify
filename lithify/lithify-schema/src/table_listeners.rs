@@ -247,7 +247,7 @@ where
 mod tests {
     use super::*;
     use crate::era::{Bound, Era, EraTracker};
-    use crate::event::{Hint, SchemaChange, TableChange};
+    use crate::event::{DdlHint, SchemaChange, TableChange};
     use crate::listener::{Alteration, OutOfOrder};
     use crate::model::{ColumnModel, ColumnType, TableModel};
     use crate::ts::Ts;
@@ -382,7 +382,7 @@ mod tests {
         hinted(at, Vec::new(), tables)
     }
 
-    fn hinted(at: i64, hints: Vec<Hint>, tables: Vec<TableChange>) -> SchemaChange<u64> {
+    fn hinted(at: i64, hints: Vec<DdlHint>, tables: Vec<TableChange>) -> SchemaChange<u64> {
         SchemaChange::new(at as u64, Ts::try_from(at).unwrap(), "", tables, hints)
     }
 
@@ -679,7 +679,7 @@ mod tests {
                 )],
                 vec![hinted(
                     15,
-                    vec![Hint::ColumnRename {
+                    vec![DdlHint::ColumnRename {
                         table: people(),
                         from: "name".into(),
                         to: "full_name".into(),
@@ -708,7 +708,7 @@ mod tests {
                 )],
                 vec![hinted(
                     15,
-                    vec![Hint::TableRename {
+                    vec![DdlHint::TableRename {
                         from: people(),
                         to: persons(),
                     }],
@@ -737,7 +737,7 @@ mod tests {
                 vec![
                     hinted(
                         12,
-                        vec![Hint::TableRename {
+                        vec![DdlHint::TableRename {
                             from: people(),
                             to: persons(),
                         }],
@@ -745,7 +745,7 @@ mod tests {
                     ),
                     hinted(
                         15,
-                        vec![Hint::TableRename {
+                        vec![DdlHint::TableRename {
                             from: persons(),
                             to: pets(),
                         }],
