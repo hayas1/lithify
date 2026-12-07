@@ -20,7 +20,7 @@ impl TableChange {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Hint {
+pub enum DdlHint {
     TableRename {
         from: TableId,
         to: TableId,
@@ -36,7 +36,7 @@ pub enum Hint {
     },
 }
 
-impl Hint {
+impl DdlHint {
     pub fn ids(&self) -> Vec<&TableId> {
         match self {
             Self::TableRename { from, to } => vec![from, to],
@@ -72,7 +72,7 @@ pub struct SchemaChange<P> {
     processing_time: Ts<Processing>,
     statement: String,
     tables: Vec<TableChange>,
-    hints: Vec<Hint>,
+    hints: Vec<DdlHint>,
     captured: bool,
 }
 
@@ -93,14 +93,14 @@ impl<P> SchemaChange<P> {
         self.tables.iter()
     }
 
-    pub fn hints(&self) -> impl Iterator<Item = &Hint> {
+    pub fn hints(&self) -> impl Iterator<Item = &DdlHint> {
         self.hints.iter()
     }
 
-    pub fn column_hints<'a>(&'a self, table: &'a TableId) -> impl Iterator<Item = &'a Hint> {
+    pub fn column_hints<'a>(&'a self, table: &'a TableId) -> impl Iterator<Item = &'a DdlHint> {
         let renamed_to = move |id: &TableId| {
             self.hints()
-                .filter_map(Hint::as_table_rename)
+                .filter_map(DdlHint::as_table_rename)
                 .any(|(from, to)| from == id && to == table)
         };
 
@@ -115,7 +115,7 @@ impl<P> SchemaChange<P> {
         processing_time: Ts<Processing>,
         statement: &str,
         tables: Vec<TableChange>,
-        hints: Vec<Hint>,
+        hints: Vec<DdlHint>,
     ) -> Self {
         Self {
             position,

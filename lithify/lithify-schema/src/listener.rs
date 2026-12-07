@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
 
-use crate::event::{Hint, SchemaChange, TableChange};
+use crate::event::{DdlHint, SchemaChange, TableChange};
 use crate::model::{ColumnModel, ColumnName, TableId, TableModel};
 use crate::position::Position;
 
@@ -297,8 +297,8 @@ impl<'a> Alteration<'a> {
         let read_as_dropped: Vec<&ColumnName> = change
             .column_hints(table)
             .filter_map(|hint| match hint {
-                Hint::ColumnDrop { column, .. } => Some(column),
-                Hint::ColumnRename { .. } | Hint::TableRename { .. } => None,
+                DdlHint::ColumnDrop { column, .. } => Some(column),
+                DdlHint::ColumnRename { .. } | DdlHint::TableRename { .. } => None,
             })
             .collect();
         let dropped: Vec<&str> = alterations
@@ -391,7 +391,7 @@ impl<'a> ColumnLineage<'a> {
 
         for hint in change.column_hints(table) {
             match hint {
-                Hint::ColumnRename { from, to, .. } => {
+                DdlHint::ColumnRename { from, to, .. } => {
                     let renamed = names.iter().position(|&(_, name)| name == Some(from));
                     let held = names.iter().any(|&(_, name)| name == Some(to));
 
@@ -408,12 +408,12 @@ impl<'a> ColumnLineage<'a> {
                         ),
                     }
                 }
-                Hint::ColumnDrop { column, .. } => {
+                DdlHint::ColumnDrop { column, .. } => {
                     for (_, name) in names.iter_mut().filter(|(_, name)| *name == Some(column)) {
                         *name = None;
                     }
                 }
-                Hint::TableRename { .. } => {}
+                DdlHint::TableRename { .. } => {}
             }
         }
 
@@ -530,7 +530,7 @@ impl<P: Position> CatalogModel<P> {
         let touched = change
             .tables()
             .map(TableChange::id)
-            .chain(change.hints().flat_map(Hint::ids));
+            .chain(change.hints().flat_map(DdlHint::ids));
         for table in touched {
             self.guard_order(table, change.position())?;
         }
@@ -538,7 +538,7 @@ impl<P: Position> CatalogModel<P> {
         listener.visit_statement(context, change)?;
 
         self.warn_of_unseen_column_renames(change);
-        for (from, to) in change.hints().filter_map(Hint::as_table_rename) {
+        for (from, to) in change.hints().filter_map(DdlHint::as_table_rename) {
             self.rename(context, change, from, to, listener)?;
         }
         for table in change.tables() {
@@ -645,7 +645,7 @@ impl<P: Position> CatalogModel<P> {
     fn warn_of_unseen_column_renames(&self, change: &SchemaChange<P>) {
         let unseen = change
             .hints()
-            .filter_map(Hint::as_column_rename)
+            .filter_map(DdlHint::as_column_rename)
             .filter(|(table, ..)| !self.tables.contains_key(table));
 
         for (table, from, to) in unseen {
@@ -706,7 +706,7 @@ mod tests {
     use std::convert::Infallible;
 
     use super::*;
-    use crate::event::{Hint, TableChange};
+    use crate::event::{DdlHint, TableChange};
     use crate::model::{ColumnType, TableId};
     use crate::ts::Ts;
 
@@ -863,7 +863,7 @@ mod tests {
         hinted(offset, Vec::new(), tables)
     }
 
-    fn hinted(offset: u64, hints: Vec<Hint>, tables: Vec<TableChange>) -> SchemaChange<u64> {
+    fn hinted(offset: u64, hints: Vec<DdlHint>, tables: Vec<TableChange>) -> SchemaChange<u64> {
         SchemaChange::new(
             offset,
             Ts::try_from(offset as i64).unwrap(),
@@ -1381,16 +1381,16 @@ mod tests {
         TableId::new("shop", "clients")
     }
 
-    fn renaming(from: &str, to: &str) -> Hint {
-        Hint::ColumnRename {
+    fn renaming(from: &str, to: &str) -> DdlHint {
+        DdlHint::ColumnRename {
             table: customers(),
             from: from.into(),
             to: to.into(),
         }
     }
 
-    fn to_clients() -> Hint {
-        Hint::TableRename {
+    fn to_clients() -> DdlHint {
+        DdlHint::TableRename {
             from: customers(),
             to: clients(),
         }
@@ -1398,7 +1398,7 @@ mod tests {
 
     fn statement_steps(
         before: TableModel,
-        hints: Vec<Hint>,
+        hints: Vec<DdlHint>,
         tables: Vec<TableChange>,
     ) -> (Steps, CatalogModel<u64>) {
         let mut catalog = CatalogModel::default();
@@ -1438,8 +1438,8 @@ mod tests {
         assert_eq!(catalog.table(&customers()), Some(&after));
     }
 
-    fn dropping(column: &str) -> Hint {
-        Hint::ColumnDrop {
+    fn dropping(column: &str) -> DdlHint {
+        DdlHint::ColumnDrop {
             table: customers(),
             column: column.into(),
         }
@@ -1742,7 +1742,7 @@ mod tests {
         }
     }
 
-    fn warned(hints: Vec<Hint>, tables: Vec<TableChange>) -> String {
+    fn warned(hints: Vec<DdlHint>, tables: Vec<TableChange>) -> String {
         let traces = Traces::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(traces.clone())
@@ -1844,7 +1844,7 @@ mod tests {
     fn an_alteration_whose_drop_was_read_warns_of_nothing() {
         assert_eq!(
             warned(
-                vec![Hint::ColumnDrop {
+                vec![DdlHint::ColumnDrop {
                     table: customers(),
                     column: "name".into(),
                 }],
@@ -1986,7 +1986,7 @@ mod tests {
     #[test]
     fn a_rename_of_a_table_the_catalog_never_saw_warns_of_it() {
         let warning = warned(
-            vec![Hint::TableRename {
+            vec![DdlHint::TableRename {
                 from: orders(),
                 to: clients(),
             }],
@@ -2031,7 +2031,7 @@ mod tests {
     #[test]
     fn a_rename_of_a_column_of_a_table_the_catalog_never_saw_warns_of_it() {
         let warning = warned(
-            vec![Hint::ColumnRename {
+            vec![DdlHint::ColumnRename {
                 table: orders(),
                 from: "note".into(),
                 to: "remark".into(),

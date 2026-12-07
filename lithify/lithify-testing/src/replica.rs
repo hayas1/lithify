@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use lithify_schema::event::{Hint, SchemaChange, TableChange};
+use lithify_schema::event::{DdlHint, SchemaChange, TableChange};
 use lithify_schema::model::{
     ColumnModel, ColumnName, ColumnType, PrimaryKeyColumn, TableId, TableModel,
 };
@@ -141,7 +141,7 @@ impl Ddl {
             Self::Drop(table) => (TableChange::Dropped(table.clone()), vec![]),
             Self::Rename { from, to } => (
                 altered(to),
-                vec![Hint::TableRename {
+                vec![DdlHint::TableRename {
                     from: from.clone(),
                     to: to.clone(),
                 }],
@@ -154,7 +154,7 @@ impl Ddl {
                 altered(renamed.as_ref().unwrap_or(table)),
                 renamed
                     .iter()
-                    .map(|renamed| Hint::TableRename {
+                    .map(|renamed| DdlHint::TableRename {
                         from: table.clone(),
                         to: renamed.clone(),
                     })
@@ -240,12 +240,12 @@ impl ColumnDdl {
         Self::Rekey(key.iter().map(|&column| column.into()).collect())
     }
 
-    fn hint(&self, table: &TableId) -> Option<Hint> {
+    fn hint(&self, table: &TableId) -> Option<DdlHint> {
         let (from, to) = match self {
             Self::Rename { from, to } => (from, to),
             Self::Change { from, column, .. } if from != column.name() => (from, column.name()),
             Self::Drop(column) => {
-                return Some(Hint::ColumnDrop {
+                return Some(DdlHint::ColumnDrop {
                     table: table.clone(),
                     column: column.clone(),
                 });
@@ -253,7 +253,7 @@ impl ColumnDdl {
             Self::Add { .. } | Self::Change { .. } | Self::Rekey(_) => return None,
         };
 
-        Some(Hint::ColumnRename {
+        Some(DdlHint::ColumnRename {
             table: table.clone(),
             from: from.clone(),
             to: to.clone(),
@@ -668,7 +668,7 @@ impl Placed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lithify_schema::event::{Hint, SchemaChange, TableChange};
+    use lithify_schema::event::{DdlHint, SchemaChange, TableChange};
 
     fn at(millis: i64) -> Ts<Event> {
         Ts::try_from(millis).unwrap()
@@ -786,7 +786,7 @@ mod tests {
         );
     }
 
-    fn told(changes: &[SchemaChange<Offset>]) -> Vec<(Vec<TableChange>, Vec<Hint>)> {
+    fn told(changes: &[SchemaChange<Offset>]) -> Vec<(Vec<TableChange>, Vec<DdlHint>)> {
         changes
             .iter()
             .map(|change| {
@@ -830,7 +830,7 @@ mod tests {
                     vec![id(), text("name")],
                     ["id"].into()
                 ))],
-                vec![Hint::TableRename {
+                vec![DdlHint::TableRename {
                     from: people(),
                     to: persons()
                 }]
@@ -852,7 +852,7 @@ mod tests {
                     vec![id(), text("title")],
                     ["id"].into()
                 ))],
-                vec![Hint::ColumnRename {
+                vec![DdlHint::ColumnRename {
                     table: people(),
                     from: "name".into(),
                     to: "title".into()

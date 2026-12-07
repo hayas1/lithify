@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use lithify_schema::event::{Hint, MalformedEvent, SchemaChange, TableChange};
+use lithify_schema::event::{DdlHint, MalformedEvent, SchemaChange, TableChange};
 use lithify_schema::model::{ColumnModel, ColumnName, ColumnType, TableId, TableModel};
 use lithify_schema::position::{Coordinate, Position};
 use lithify_schema::source::ColumnPath;
@@ -33,7 +33,7 @@ pub trait Dialect {
 
     fn syntax(&self) -> Self::Syntax;
 
-    fn hints(&self, ddl: &str, schema: &str) -> Vec<Hint> {
+    fn hints(&self, ddl: &str, schema: &str) -> Vec<DdlHint> {
         RenameReader::new(self.syntax()).read(ddl, schema)
     }
 }

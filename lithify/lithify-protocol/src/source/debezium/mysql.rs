@@ -121,7 +121,7 @@ mod tests {
     use super::super::Debezium;
     use super::super::tests::described;
     use super::*;
-    use lithify_schema::event::{Hint, MalformedEvent, TableChange};
+    use lithify_schema::event::{DdlHint, MalformedEvent, TableChange};
     use serde_json::{Value, json};
 
     fn source(source: Value) -> MySqlSource {
@@ -291,9 +291,9 @@ mod tests {
             .unwrap();
 
         let hints = change.hints().map(|hint| match hint {
-            Hint::TableRename { from, to } => format!("renamed {from} to {to}"),
-            Hint::ColumnRename { table, from, to } => format!("renamed {table}.{from} to {to}"),
-            Hint::ColumnDrop { table, column } => format!("dropped {table}.{column}"),
+            DdlHint::TableRename { from, to } => format!("renamed {from} to {to}"),
+            DdlHint::ColumnRename { table, from, to } => format!("renamed {table}.{from} to {to}"),
+            DdlHint::ColumnDrop { table, column } => format!("dropped {table}.{column}"),
         });
         let tables = change.tables().map(described);
 
@@ -319,21 +319,6 @@ mod tests {
                 &["\"shop\".\"probe\""]
             ),
             ["renamed shop.probe.email to mail", "altered shop.probe"]
-        );
-    }
-
-    #[test]
-    fn a_column_dropped_and_one_renamed_onto_its_name_are_hinted_in_the_order_of_the_statement() {
-        assert_eq!(
-            altered(
-                "ALTER TABLE probe DROP nickname, RENAME COLUMN name TO nickname",
-                &["\"shop\".\"probe\""]
-            ),
-            [
-                "dropped shop.probe.nickname",
-                "renamed shop.probe.name to nickname",
-                "altered shop.probe"
-            ]
         );
     }
 

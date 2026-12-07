@@ -428,7 +428,7 @@ mod tests {
     use lithify_build::artifact::{Artifact, UnbuildableArtifact};
     use lithify_build::sink::{TablePath, UnsupportedColumn};
     use lithify_schema::era::Bound;
-    use lithify_schema::event::{Hint, SchemaChange, TableChange};
+    use lithify_schema::event::{DdlHint, SchemaChange, TableChange};
     use lithify_schema::listener::Finish;
     use lithify_schema::listener::{CatalogModel, OutOfOrder};
     use lithify_schema::model::{ColumnModel, ColumnType, TableId, TableModel};
@@ -474,7 +474,7 @@ mod tests {
         hinted(at, Vec::new(), tables)
     }
 
-    fn hinted(at: i64, hints: Vec<Hint>, tables: Vec<TableChange>) -> SchemaChange<Offset> {
+    fn hinted(at: i64, hints: Vec<DdlHint>, tables: Vec<TableChange>) -> SchemaChange<Offset> {
         SchemaChange::new(
             Offset(at as u64),
             Ts::try_from(at).unwrap(),
@@ -484,16 +484,16 @@ mod tests {
         )
     }
 
-    fn renamed(from: &str, to: &str) -> Hint {
-        Hint::ColumnRename {
+    fn renamed(from: &str, to: &str) -> DdlHint {
+        DdlHint::ColumnRename {
             table: TableId::new("shop", "customers"),
             from: from.into(),
             to: to.into(),
         }
     }
 
-    fn moved_to(table: &TableId) -> Hint {
-        Hint::TableRename {
+    fn moved_to(table: &TableId) -> DdlHint {
+        DdlHint::TableRename {
             from: TableId::new("shop", "customers"),
             to: table.clone(),
         }
