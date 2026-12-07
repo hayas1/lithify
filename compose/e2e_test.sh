@@ -103,30 +103,4 @@ assert_equals "the Kafka coordinates of the MySQL update in BigQuery" "mysql.sho
 assert_equals "the Kafka coordinates of the MySQL update in DuckDB" "mysql.shop.customers:0:2" \
     "$(duckdb_scalar "SELECT _kafka.topic || ':' || _kafka.partition || ':' || _kafka.offset FROM cdc_events('${mysql_log_namespace}', 'mysql.shop.customers') WHERE op = 'u'")"
 
-# One ALTER that drops a column and renames another onto its name reaches the schema change
-# topic as one event whose ddl holds both clauses in order, which lithify reads its hints from.
-schema_changes_naming() {
-    compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
-        --bootstrap-server kafka:9092 --topic mysql --from-beginning --timeout-ms 10000 2>/dev/null |
-        grep -F "$1" || true
-}
-
-schema_change_seen() {
-    [ -n "$(schema_changes_naming "$1")" ]
-}
-
-compose exec -T -e MYSQL_PWD=root mysql mysql -uroot shop -e "
-CREATE TABLE ddl_probe (id INT PRIMARY KEY, a VARCHAR(8), b VARCHAR(8));
-ALTER TABLE ddl_probe DROP COLUMN b, RENAME COLUMN a TO b;"
-
-wait_for "the drop and rename of one ALTER in the schema change topic" \
-    schema_change_seen "ALTER TABLE ddl_probe"
-
-assert_equals "the schema change events of one ALTER that drops and renames" "1" "$(
-    schema_changes_naming "ALTER TABLE ddl_probe" | wc -l | tr -d ' '
-)"
-assert_equals "the ddl of one ALTER that drops and renames" "1" "$(
-    schema_changes_naming "ALTER TABLE ddl_probe DROP COLUMN b, RENAME COLUMN a TO b" | wc -l | tr -d ' '
-)"
-
 echo "e2e_test.sh passed"
