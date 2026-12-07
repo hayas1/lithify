@@ -50,7 +50,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             lithify/target
-          key: e2e-cargo-${{ runner.os }}-${{ hashFiles('lithify/Cargo.lock') }}
+          key: e2e-cargo-${{ runner.os }}-${{ hashFiles('lithify/**/Cargo.toml') }}
           restore-keys: e2e-cargo-${{ runner.os }}-
 
       - name: Build the scenario runner
