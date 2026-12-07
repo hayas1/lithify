@@ -13,6 +13,8 @@ use lithify_schema::position::{Coordinate, Position};
 use lithify_schema::source::ColumnPath;
 use lithify_schema::ts::Ts;
 
+use lithify_build::source::SchemaHistoryRead;
+
 use super::CdcFormat;
 use rename::RenameReader;
 
@@ -20,6 +22,8 @@ pub trait Dialect {
     type Source;
     type Position: Position;
     type Syntax: sqlparser::dialect::Dialect;
+    // How the connector of the database lets the replay learn its tables and their changes.
+    type History: SchemaHistoryRead;
 
     fn position(&self, source: &Self::Source) -> Self::Position;
 
@@ -36,6 +40,8 @@ pub trait Dialect {
     fn hints(&self, ddl: &str, schema: &str) -> Vec<Hint> {
         RenameReader::new(self.syntax()).read(ddl, schema)
     }
+
+    fn earliest(&self) -> Self::Position;
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -188,6 +194,7 @@ where
 impl<D: Dialect> CdcFormat for Debezium<D> {
     type Position = D::Position;
     type Record = DebeziumDdl<D::Source>;
+    type History = D::History;
 
     fn ddl_topic(&self) -> String {
         self.ddl_topic.clone()
@@ -195,6 +202,19 @@ impl<D: Dialect> CdcFormat for Debezium<D> {
 
     fn dml_topic(&self, table: &TableId) -> String {
         format!("{}.{}.{}", self.topic_prefix, table.schema(), table.table())
+    }
+
+    fn dml_topic_table(&self, topic: &str) -> Option<TableId> {
+        let (schema, table) = topic
+            .strip_prefix(&self.topic_prefix)?
+            .strip_prefix('.')?
+            .split_once('.')?;
+
+        Some(TableId::new(schema, table))
+    }
+
+    fn earliest(&self) -> Self::Position {
+        self.dialect.earliest()
     }
 
     fn event_time(&self) -> ColumnPath {
@@ -397,6 +417,19 @@ pub(crate) mod tests {
     #[test]
     fn the_schema_changes_are_published_on_the_topic_named_after_the_prefix_alone() {
         assert_eq!(Debezium::new("mysql", MySql).ddl_topic(), "mysql");
+    }
+
+    #[test]
+    fn a_topic_of_row_changes_names_its_table_after_the_prefix() {
+        let log = Debezium::new("postgres", MySql);
+
+        assert_eq!(
+            log.dml_topic_table("postgres.shop.people"),
+            Some(TableId::new("shop", "people"))
+        );
+        assert_eq!(log.dml_topic_table("postgres"), None);
+        assert_eq!(log.dml_topic_table("postgresql.shop.people"), None);
+        assert_eq!(log.dml_topic_table("mysql.shop.people"), None);
     }
 
     #[test]

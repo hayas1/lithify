@@ -6,10 +6,17 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: compose
@@ -26,6 +33,15 @@ jobs:
       - name: Validate the compose file
         run: docker compose config --quiet
 
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: compose
+    steps:
+      - uses: actions/checkout@v5
+
       - name: Create the compose network
         run: docker network create devcontainer-network
 
@@ -35,8 +51,40 @@ jobs:
       - name: Start the stack
         run: docker compose up -d
 
-      - name: Test the change log end to end
-        run: ./e2e_test.sh
+      - name: Set up the Rust workspace
+        uses: ./.github/actions/setup-rust
+
+      - name: Build the scenario runner
+        working-directory: lithify
+        run: cargo build -p lithify-e2e
+
+      - name: Resolve the stack's hosts from the runner
+        run: echo "127.0.0.1 mysql postgres rustfs bigquery-emulator" | sudo tee -a /etc/hosts
+
+      - name: Wait for the connectors to run
+        run: |
+          for attempt in $(seq 60); do
+            running=$(docker compose exec -T connect curl -fsS 'http://localhost:8083/connectors?expand=status' |
+              grep -o '"connector":{"state":"RUNNING"' | wc -l) || running=0
+            [ "${running}" -eq 6 ] && exit 0
+            sleep 5
+          done
+          echo "::error::the connectors did not all run" >&2
+          exit 1
+
+      - name: Run the e2e scenarios
+        working-directory: lithify
+        env:
+          S3_ACCESS_KEY_ID: rustfsadmin
+          S3_SECRET_ACCESS_KEY: rustfsadmin
+        run: |
+          status=0
+          for scenario in lithify-e2e/scenarios/*.toml; do
+            echo "::group::${scenario}"
+            target/debug/lithify-e2e "${scenario}" || status=1
+            echo "::endgroup::"
+          done
+          exit "${status}"
 
       - name: Dump the logs
         if: failure()
@@ -55,9 +103,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install libduckdb
-        working-directory: .
-        run: scripts/install-clients.sh -y libduckdb
+      - name: Set up the Rust workspace
+        uses: ./.github/actions/setup-rust
 
       - name: Check the formatting
         run: cargo fmt --all --check

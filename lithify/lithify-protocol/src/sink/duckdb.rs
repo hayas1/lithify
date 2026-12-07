@@ -197,6 +197,68 @@ impl WarehouseSql for DuckDbWarehouse {
     }
 }
 
+impl DuckDbWarehouse {
+    // The name of each table landed in the change log, one row each.
+    pub fn select_landed_tables(&self) -> SqlString {
+        match &self.store {
+            Some(store) => store.landed(&self.change_log),
+            None => SqlString::from(format!(
+                "SELECT table_name AS {} FROM information_schema.tables WHERE table_schema = {}",
+                self.identifier("name"),
+                self.literal(&self.change_log.to_string())
+            )),
+        }
+    }
+
+    // The fields of the struct at `path` in a landed table, one row each, named and typed.
+    pub fn describe_fields(&self, table: &TablePath, path: &ColumnPath) -> SqlString {
+        SqlString::from(format!(
+            "SELECT column_name, column_type FROM (DESCRIBE SELECT unnest({}) FROM {})",
+            self.path(path),
+            self.table_ref(table)
+        ))
+    }
+
+    // When the first row of a landed table took place and was processed, in milliseconds.
+    pub fn select_first_landed(
+        &self,
+        table: &TablePath,
+        event_time: &ColumnPath,
+        processing_time: &ColumnPath,
+    ) -> SqlString {
+        SqlString::from(format!(
+            "SELECT min({}), min({}) FROM {}",
+            self.path(event_time),
+            self.path(processing_time),
+            self.table_ref(table)
+        ))
+    }
+
+    // The type a field landed as, which is the type its connector wrote rather than the one the
+    // source declares: a date landed as the days since the epoch reads as a whole number.
+    pub fn landed_column_type(&self, landed: &str) -> ColumnType {
+        match landed {
+            "BOOLEAN" => ColumnType::Bool,
+            "TINYINT" | "SMALLINT" => ColumnType::Int16,
+            "INTEGER" => ColumnType::Int32,
+            "BIGINT" => ColumnType::Int64,
+            "FLOAT" => ColumnType::Float32,
+            "DOUBLE" => ColumnType::Float64,
+            "VARCHAR" => ColumnType::Text,
+            "BLOB" => ColumnType::Bytes,
+            "DATE" => ColumnType::Date,
+            "TIME" => ColumnType::Time,
+            "TIMESTAMP" => ColumnType::Timestamp,
+            "TIMESTAMP WITH TIME ZONE" => ColumnType::ZonedTimestamp,
+            "JSON" => ColumnType::Json,
+            unsupported => match unsupported.strip_suffix("[]") {
+                Some(element) => ColumnType::Array(Box::new(self.landed_column_type(element))),
+                None => ColumnType::Unsupported(unsupported.to_owned()),
+            },
+        }
+    }
+}
+
 impl ChangeLogSql for DuckDbWarehouse {
     fn change_log_namespace(&self) -> &Namespace {
         &self.change_log
@@ -215,6 +277,14 @@ impl<C: CdcFormat> Landing<C> for S3Sink {
 
     fn landed_table(&self, change_log: &Namespace, topic: &str) -> TablePath {
         TablePath::new(change_log.clone(), topic)
+    }
+
+    fn landed_topic(&self, name: &str) -> Option<String> {
+        Some(name.to_owned())
+    }
+
+    fn key(&self) -> ColumnPath {
+        ColumnPath::from("key")
     }
 }
 

@@ -16,6 +16,7 @@ path = "src/main.rs"
 chrono = { workspace = true }
 clap = { workspace = true }
 duckdb = { workspace = true }
+google-cloud-bigquery = { workspace = true }
 lithify-cli = { workspace = true }
 lithify-pipeline = { workspace = true }
 lithify-build = { workspace = true }
@@ -25,4 +26,6 @@ lithify-artifact = { workspace = true }
 mysql = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio-postgres = { workspace = true }
 toml = { workspace = true }
+wkt = { workspace = true }

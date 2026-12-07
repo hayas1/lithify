@@ -10,7 +10,9 @@ use lithify_pipeline::warehouse::WarehouseControl;
 use lithify_build::sink::{
     ChangeLogSql, Namespace, OpenWarehouse, TablePath, WarehouseClient, WarehouseSql,
 };
-use lithify_build::source::{SchemaChangeLog, SchemaChangeStream, SchemaChanges, Streamed};
+use lithify_build::source::{
+    LandedShape, LandedTable, SchemaChangeLog, SchemaChangeStream, SchemaChanges, Streamed,
+};
 use lithify_build::sql::SqlString;
 use lithify_pipeline::build_log::{BuildLogQuery, BuildLogRow, UnreadableBuildLog};
 use lithify_schema::event::MalformedEvent;
@@ -84,7 +86,7 @@ impl<R> BigQueryClient<R> {
         }
     }
 
-    async fn records<T>(&self, query: &SqlString) -> Result<Vec<T>, Unqueryable>
+    pub async fn records<T>(&self, query: &SqlString) -> Result<Vec<T>, Unqueryable>
     where
         T: TryFrom<Row, Error = RowError>,
     {
@@ -172,7 +174,7 @@ impl<L: SchemaChangeLog> SchemaChanges<L> for BigQuerySchemaChanges<'_, L> {
 
 impl<L, R> SchemaChangeStream<L> for BigQueryClient<R>
 where
-    L: SchemaChangeLog,
+    L: SchemaChangeLog + LandedShape,
     L::Record: TryFrom<Row, Error = RowError>,
 {
     type Error = Unqueryable;
@@ -194,6 +196,10 @@ where
             log,
         })
     }
+
+    async fn landed_tables(&self, _: &L) -> Result<Vec<LandedTable>, Self::Error> {
+        Err(Unqueryable::Uninferable)
+    }
 }
 
 #[derive(Debug)]
@@ -203,6 +209,9 @@ pub enum Unqueryable {
     Unreadable(RowError),
     Malformed(MalformedEvent),
     Misrecorded(UnreadableBuildLog),
+    // A change log landed in BigQuery names each table by its topic sanitized, which tells the
+    // table back no more, so the tables cannot be read off the rows it holds.
+    Uninferable,
 }
 
 impl Display for Unqueryable {
@@ -213,6 +222,9 @@ impl Display for Unqueryable {
             Self::Unreadable(cause) => write!(formatter, "{cause}"),
             Self::Malformed(cause) => write!(formatter, "{cause}"),
             Self::Misrecorded(cause) => write!(formatter, "{cause}"),
+            Self::Uninferable => formatter.write_str(
+                "the tables of a capture that publishes no schema change cannot be read off a change log in BigQuery yet",
+            ),
         }
     }
 }

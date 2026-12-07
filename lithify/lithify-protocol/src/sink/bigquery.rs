@@ -161,6 +161,15 @@ impl<C: CdcFormat> Landing<C> for BigQuerySink {
                 .collect::<String>(),
         )
     }
+
+    // A topic is sanitized into the name of its table, so the name cannot tell it back.
+    fn landed_topic(&self, _: &str) -> Option<String> {
+        None
+    }
+
+    fn key(&self) -> ColumnPath {
+        ColumnPath::from("_kafka_key")
+    }
 }
 
 #[cfg(test)]

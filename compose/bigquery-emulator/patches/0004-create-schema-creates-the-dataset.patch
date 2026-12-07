@@ -1,0 +1,125 @@
+diff --git a/server/create_schema.go b/server/create_schema.go
+new file mode 100644
+index 0000000..80ff373
+--- /dev/null
++++ b/server/create_schema.go
+@@ -0,0 +1,63 @@
++package server
++
++import (
++	"context"
++	"regexp"
++	"strings"
++
++	bigqueryv2 "google.golang.org/api/bigquery/v2"
++
++	"github.com/goccy/bigquery-emulator/internal/metadata"
++)
++
++var createSchemaPattern = regexp.MustCompile("(?is)^\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?SCHEMA\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?([`\\w.\\-]+)")
++
++// createSchemaDatasets adds the dataset a CREATE SCHEMA statement names, as
++// BigQuery does; the query engine accepts the statement but keeps no datasets.
++func createSchemaDatasets(ctx context.Context, server *Server, project *metadata.Project, query string) error {
++	for _, statement := range strings.Split(query, ";") {
++		matched := createSchemaPattern.FindStringSubmatch(statement)
++		if matched == nil {
++			continue
++		}
++		path := strings.Split(strings.ReplaceAll(matched[1], "`", ""), ".")
++		datasetID := path[len(path)-1]
++		target := project
++		if len(path) >= 2 && path[len(path)-2] != project.ID {
++			found, err := server.metaRepo.FindProject(ctx, path[len(path)-2])
++			if err != nil {
++				return err
++			}
++			target = found
++		}
++		if target == nil || target.Dataset(datasetID) != nil {
++			continue
++		}
++		conn, err := server.connMgr.Connection(ctx, target.ID, datasetID)
++		if err != nil {
++			return err
++		}
++		tx, err := conn.Begin(ctx)
++		if err != nil {
++			return err
++		}
++		defer tx.RollbackIfNotCommitted()
++		if err := target.AddDataset(ctx, tx.Tx(), metadata.NewDataset(
++			server.metaRepo,
++			target.ID,
++			datasetID,
++			&bigqueryv2.Dataset{
++				DatasetReference: &bigqueryv2.DatasetReference{ProjectId: target.ID, DatasetId: datasetID},
++			},
++			nil,
++			nil,
++			nil,
++		)); err != nil {
++			return err
++		}
++		if err := tx.Commit(); err != nil {
++			return err
++		}
++	}
++	return nil
++}
+diff --git a/server/create_schema_test.go b/server/create_schema_test.go
+new file mode 100644
+index 0000000..06ab978
+--- /dev/null
++++ b/server/create_schema_test.go
+@@ -0,0 +1,36 @@
++package server_test
++
++import (
++	"context"
++	"testing"
++
++	"cloud.google.com/go/bigquery"
++	"google.golang.org/api/iterator"
++)
++
++func TestBigQueryCompatCreateSchemaCreatesDataset(t *testing.T) {
++	ctx := context.Background()
++	client := newCompatClient(t)
++	if _, err := client.Query("CREATE SCHEMA IF NOT EXISTS `test`.`created`").Read(ctx); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := client.Dataset("created").Metadata(ctx); err != nil {
++		t.Fatalf("dataset created by CREATE SCHEMA: %v", err)
++	}
++}
++
++func TestBigQueryCompatInformationSchemaOfDatasetWithoutTables(t *testing.T) {
++	ctx := context.Background()
++	client := newCompatClient(t)
++	rows, err := client.Query("SELECT COUNT(*) FROM `test`.`ds`.INFORMATION_SCHEMA.TABLES WHERE table_name = 'missing'").Read(ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var row []bigquery.Value
++	if err := rows.Next(&row); err != nil && err != iterator.Done {
++		t.Fatal(err)
++	}
++	if len(row) != 1 || row[0] != int64(0) {
++		t.Fatalf("count = %v, want [0]", row)
++	}
++}
+diff --git a/server/handler.go b/server/handler.go
+index d1f2f3e..234c1fd 100644
+--- a/server/handler.go
++++ b/server/handler.go
+@@ -2126,6 +2126,9 @@ func (h *jobsQueryHandler) Handle(ctx context.Context, r *jobsQueryRequest) (*in
+ 				return nil, err
+ 			}
+ 		}
++		if err := createSchemaDatasets(ctx, r.server, r.project, r.queryRequest.Query); err != nil {
++			return nil, err
++		}
+ 	}
+ 	response.Rows = internaltypes.Format(response.Schema, response.Rows, r.useInt64Timestamp)
+ 	response.JobReference = job.JobReference

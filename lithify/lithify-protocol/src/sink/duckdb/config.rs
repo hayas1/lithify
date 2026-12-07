@@ -101,6 +101,12 @@ impl Store {
             Self::S3(s3) => s3.secret(key_id, secret),
         }
     }
+
+    pub fn landed(&self, namespace: &Namespace) -> SqlString {
+        match self {
+            Self::S3(s3) => s3.landed(namespace),
+        }
+    }
 }
 
 impl S3 {
@@ -130,6 +136,16 @@ impl S3 {
 
     fn scan(&self, table: &TablePath) -> SqlString {
         self.format.scan(&self.files(table))
+    }
+
+    // A table is a directory of files under its namespace, so the tables are the directories
+    // that hold any.
+    fn landed(&self, namespace: &Namespace) -> SqlString {
+        SqlString::from(format!(
+            "SELECT DISTINCT regexp_extract(file, '/([^/]+)/[^/]+$', 1) AS \"name\" FROM glob('{}/*/*.{}')",
+            self.namespace_directory(namespace),
+            self.format.extension()
+        ))
     }
 
     fn existence(&self, table: &TablePath) -> SqlString {
@@ -164,10 +180,17 @@ impl S3 {
 
     fn directory(&self, table: &TablePath) -> String {
         format!(
-            "s3://{}/{}/{}",
-            self.bucket,
-            table.namespace().parts().collect::<Vec<_>>().join("/"),
+            "{}/{}",
+            self.namespace_directory(table.namespace()),
             table.name()
+        )
+    }
+
+    fn namespace_directory(&self, namespace: &Namespace) -> String {
+        format!(
+            "s3://{}/{}",
+            self.bucket,
+            namespace.parts().collect::<Vec<_>>().join("/")
         )
     }
 }
@@ -276,6 +299,14 @@ pub(crate) mod tests {
             serde_json::from_value::<Config>(serde_json::json!({"database": "lithify.duckdb"}));
 
         assert!(storeless.is_err());
+    }
+
+    #[test]
+    fn the_tables_landed_in_a_namespace_are_the_directories_holding_its_files() {
+        assert_eq!(
+            s3("http://rustfs:9000").landed(&Namespace::from("postgres_shop_cdc")),
+            "SELECT DISTINCT regexp_extract(file, '/([^/]+)/[^/]+$', 1) AS \"name\" FROM glob('s3://lithify/postgres_shop_cdc/*/*.parquet')"
+        );
     }
 
     #[test]

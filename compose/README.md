@@ -25,10 +25,9 @@ Run from WSL (bind mounts are resolved against the host path).
 ```sh
 docker network create devcontainer-network   # once
 docker compose up -d --build
-./e2e_test.sh
 ```
 
-`compose/e2e_test.sh` waits for the connectors, changes both source databases, and asserts that the change log reaches BigQuery and DuckDB. `.github/workflows/test.yml` runs it, `compose/connect/register_test.sh`, `scripts/install-clients_test.sh` and the emulator patch's own tests on every push.
+The end to end tests are the `lithify-e2e` scenarios in `lithify/lithify-e2e/scenarios`: each changes a source database, builds with lithify into the sinks, and compares what was built with the source. Run one with `cargo run -p lithify-e2e -- lithify-e2e/scenarios/people.toml` from `lithify/` once the connectors run; outside `devcontainer-network`, map the service names (`mysql`, `rustfs`, `bigquery-emulator`) to `127.0.0.1` first, as CI does. `.github/workflows/test.yml` runs them, `compose/connect/register_test.sh`, `scripts/install-clients_test.sh` and the emulator patch's own tests on every push.
 
 `compose/.env` holds every default. Override any of them with shell environment variables, which take precedence over `.env`.
 `COMPOSE_PROFILES` selects the sinks: `bigquery-emulator` or `bigquery`, and `rustfs` or `s3`.
@@ -98,6 +97,13 @@ The Aiven BigQuery sink has no setting for the API endpoint, so the emulator is 
 - `bigquery-emulator` is built from the pinned upstream source with `compose/bigquery-emulator/patches` applied, because the released emulator is not compatible enough for the connector. One patch per fix, each with its own tests, which the image build runs and counts:
   - `0001-quote-nested-struct-field-names.patch` quotes nested STRUCT field names in the generated DDL, so a field named after a reserved word works. The connector's `kafkaDataFieldName` struct has `partition`. Upstream closed the reports (goccy/bigquery-emulator#402, #414) as fixed in v0.7.0, but v0.8.1 still reproduces them; drop this patch once upstream fixes it.
   - `0002-report-missing-tables-like-bigquery.patch` reports missing tables and datasets in BigQuery's wording (`Not found: Table <project>:<dataset>.<table>`), which the connector matches to decide that a table has to be created. Its test reuses the client helper `0001` adds, so the patches apply in order.
+  - `0003-accept-job-creation-mode-numbers.patch` accepts `jobCreationMode` as a number, which proto JSON allows and the Rust client (`google-cloud-bigquery`) sends; the emulator only took the name and rejected every query lithify sent.
+  - `0004-create-schema-creates-the-dataset.patch` adds the dataset a `CREATE SCHEMA` statement names, which lithify issues before it writes a dataset.
+  - `0005-test-streamed-record-in-repeated-record.patch` only adds the test of googlesqlite's `0002` below.
+  - `0006-create-or-replace-table-replaces-its-metadata.patch` replaces a table's metadata when `CREATE OR REPLACE TABLE` replaces the table, which lithify does when it rebuilds a shard; the emulator replaced the content but failed with `duplicate: table ... is already created`.
+- The emulator's SQL engine, googlesqlite, is built from the pinned upstream source with `compose/bigquery-emulator/googlesqlite-patches` applied, and the emulator is pointed at it with `go mod edit -replace`:
+  - `0001-resolve-information-schema-of-datasets-without-tables.patch` resolves `<dataset>.INFORMATION_SCHEMA` before any table lands in the dataset, which lithify queries to check whether a table exists. Its test is `0004`'s second test, in the emulator.
+  - `0002-read-a-list-of-struct-fields-as-a-struct.patch` reads a RECORD nested in a REPEATED RECORD that was streamed in, as the connector streams Debezium's `tableChanges`. The emulator binds a RECORD as a list of single-field structs, which googlesqlite merges for a RECORD column but not inside an array element, so `SELECT *` on the schema change table failed. Its test is the emulator patch `0005-test-streamed-record-in-repeated-record.patch`.
 
 The emulator's `_PARTITIONTIME` is the query time rather than a stored value, and it rejects partition decorators (`table$YYYYMMDD`), so `bigQueryPartitionDecorator` is off. Real BigQuery assigns streamed rows to the same ingestion-day partition without it.
 

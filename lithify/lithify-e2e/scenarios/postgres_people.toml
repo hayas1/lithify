@@ -1,0 +1,51 @@
+# The connector of PostgreSQL publishes no schema change, so the table is read as its rows landed
+# and is taken to keep that shape: the scenario changes rows only.
+[pipeline]
+path = "../../../compose/lithify/postgres"
+
+[source.primary]
+url = "postgres://postgres:postgres@postgres:5432/shop"
+
+[sink.duckdb_s3]
+
+[setup]
+source.primary.query = [
+    "CREATE TABLE IF NOT EXISTS shop.people (id BIGINT PRIMARY KEY, name TEXT NOT NULL, nickname TEXT)",
+    "ALTER TABLE shop.people REPLICA IDENTITY FULL",
+]
+
+[cleanup]
+source.primary.query = [
+    "DROP TABLE IF EXISTS shop.people",
+]
+sink.duckdb_s3.query = [
+    "DROP TABLE IF EXISTS postgres_shop.people",
+]
+
+[[step]]
+name = "rows the scenario inserts"
+source.primary.query = [
+    "INSERT INTO shop.people VALUES (1, 'Alice', 'Ali'), (2, 'Bob', NULL), (3, 'Carol', 'Caz')",
+]
+build = [
+    { snapshot = { sink = "duckdb_s3", source = "primary", table = "shop.people" } },
+]
+assert = [
+    { snapshot = { sink = "duckdb_s3", source = "primary", table = "shop.people" } },
+]
+
+[[step]]
+name = "rows that changed and a row that went away"
+source.primary.query = [
+    "UPDATE shop.people SET name = 'Alicia' WHERE id = 1",
+    "DELETE FROM shop.people WHERE id = 2",
+]
+
+[[step]]
+name = "the snapshot after the changes"
+build = [
+    { snapshot = { sink = "duckdb_s3", source = "primary", table = "shop.people" } },
+]
+assert = [
+    { snapshot = { sink = "duckdb_s3", source = "primary", table = "shop.people" } },
+]

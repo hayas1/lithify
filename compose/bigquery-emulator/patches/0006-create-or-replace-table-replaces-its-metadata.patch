@@ -1,0 +1,76 @@
+diff --git a/server/create_or_replace_table_test.go b/server/create_or_replace_table_test.go
+new file mode 100644
+index 0000000..f5a195f
+--- /dev/null
++++ b/server/create_or_replace_table_test.go
+@@ -0,0 +1,26 @@
++package server_test
++
++import (
++	"context"
++	"testing"
++)
++
++func TestBigQueryCompatCreateOrReplaceTableReplacesIt(t *testing.T) {
++	ctx := context.Background()
++	client := newCompatClient(t)
++	for _, query := range []string{
++		"CREATE OR REPLACE TABLE `test`.`ds`.`snapshot` AS SELECT 1 AS id",
++		"CREATE OR REPLACE TABLE `test`.`ds`.`snapshot` AS SELECT 2 AS id, 'Alice' AS name",
++	} {
++		if _, err := client.Query(query).Read(ctx); err != nil {
++			t.Fatalf("%s: %v", query, err)
++		}
++	}
++	metadata, err := client.Dataset("ds").Table("snapshot").Metadata(ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(metadata.Schema) != 2 || metadata.Schema[1].Name != "name" {
++		t.Fatalf("schema = %v, want the replacing table's (id, name)", metadata.Schema)
++	}
++}
+diff --git a/server/handler.go b/server/handler.go
+index 234c1fd..c20a115 100644
+--- a/server/handler.go
++++ b/server/handler.go
+@@ -1838,7 +1838,12 @@ func addTableMetadata(ctx context.Context, server *Server, spec *googlesqlite.Ta
+ 	if spec.IsView {
+ 		table.View = &bigqueryv2.ViewDefinition{Query: spec.Query}
+ 	}
+-	if _, err := createTableMetadata(ctx, tx, server, project, dataset, table); err != nil {
++	if existing := dataset.Table(tableID); existing != nil {
++		// CREATE OR REPLACE reports the table it replaced as added again.
++		if err := replaceTableMetadata(ctx, tx, existing, table); err != nil {
++			return err
++		}
++	} else if _, err := createTableMetadata(ctx, tx, server, project, dataset, table); err != nil {
+ 		return err
+ 	}
+ 	if err := tx.Commit(); err != nil {
+@@ -1847,6 +1852,25 @@ func addTableMetadata(ctx context.Context, server *Server, spec *googlesqlite.Ta
+ 	return nil
+ }
+ 
++// replaceTableMetadata overwrites the metadata of a table that a statement
++// replaced, keeping its identity and creation time.
++func replaceTableMetadata(ctx context.Context, tx *connection.Tx, existing *metadata.Table, table *bigqueryv2.Table) error {
++	table.LastModifiedTime = uint64(time.Now().Unix())
++	table.Type = string(DefaultTableType)
++	if table.View != nil {
++		table.Type = string(ViewTableType)
++	}
++	encoded, err := json.Marshal(table)
++	if err != nil {
++		return err
++	}
++	var replaced map[string]interface{}
++	if err := json.Unmarshal(encoded, &replaced); err != nil {
++		return err
++	}
++	return existing.Replace(ctx, tx.Tx(), replaced)
++}
++
+ func deleteTableMetadata(ctx context.Context, server *Server, spec *googlesqlite.TableSpec) error {
+ 	if len(spec.NamePath) != 3 {
+ 		return fmt.Errorf("unexpected table name path: %v", spec.NamePath)
