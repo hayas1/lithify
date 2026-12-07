@@ -1,5 +1,5 @@
 use lithify_build::sink::{ChangeLogSql, Namespace, TablePath};
-use lithify_build::source::{ChangeLogs, RowChangeLog, SchemaChangeLog};
+use lithify_build::source::{ChangeLogs, LandedShape, RowChangeLog, SchemaChangeLog};
 use lithify_schema::event::{MalformedEvent, SchemaChange};
 use lithify_schema::model::TableId;
 use lithify_schema::position::Coordinate;
@@ -13,6 +13,11 @@ pub trait Landing<C> {
     fn envelope(&self) -> Option<ColumnPath>;
 
     fn landed_table(&self, change_log: &Namespace, topic: &str) -> TablePath;
+
+    // The topic a table landed under `name` came from, where the name tells it.
+    fn landed_topic(&self, name: &str) -> Option<String>;
+
+    fn key(&self) -> ColumnPath;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +92,7 @@ impl<C: CdcFormat, L: Landing<C>> ChangeLogs for Landed<C, L> {
 
 impl<C: CdcFormat, L: Landing<C>> SchemaChangeLog for Landed<C, L> {
     type Record = C::Record;
+    type History = C::History;
 
     fn ddl_landed_table(&self) -> TablePath {
         self.landing
@@ -98,6 +104,24 @@ impl<C: CdcFormat, L: Landing<C>> SchemaChangeLog for Landed<C, L> {
         record: Self::Record,
     ) -> Result<SchemaChange<Self::Position>, MalformedEvent> {
         self.cdc.schema_change(record)
+    }
+}
+
+impl<C: CdcFormat, L: Landing<C>> LandedShape for Landed<C, L> {
+    fn landed_table_id(&self, name: &str) -> Option<TableId> {
+        self.cdc.dml_topic_table(&self.landing.landed_topic(name)?)
+    }
+
+    fn landed_columns(&self) -> ColumnPath {
+        self.path(self.cdc.after())
+    }
+
+    fn landed_key(&self) -> ColumnPath {
+        self.landing.key()
+    }
+
+    fn earliest(&self) -> Self::Position {
+        self.cdc.earliest()
     }
 }
 
