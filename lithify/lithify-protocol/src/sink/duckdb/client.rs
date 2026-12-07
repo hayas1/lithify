@@ -3,9 +3,13 @@ use duckdb::{Connection, Error, Statement};
 use lithify_pipeline::warehouse::WarehouseControl;
 
 use lithify_build::sink::{ChangeLogSql, Namespace, TablePath, WarehouseClient, WarehouseSql};
-use lithify_build::source::{SchemaChangeLog, SchemaChangeStream, SchemaChanges, Streamed};
+use lithify_build::source::{
+    LandedShape, SchemaChangeLog, SchemaChangeStream, SchemaChanges, Streamed,
+};
 use lithify_build::sql::SqlString;
 use lithify_pipeline::build_log::{BuildLogQuery, BuildLogRow};
+use lithify_schema::model::{ColumnModel, ColumnName, TableModel};
+use lithify_schema::source::ColumnPath;
 use lithify_schema::window::Window;
 
 use crate::sink::duckdb::DuckDbWarehouse;
@@ -150,7 +154,7 @@ where
 
 impl<L, R> SchemaChangeStream<L> for DuckDbClient<R>
 where
-    L: SchemaChangeLog,
+    L: SchemaChangeLog + LandedShape,
     L::Record: FromSql,
 {
     type Error = Error;
@@ -172,6 +176,55 @@ where
             log,
         })
     }
+
+    async fn landed_tables(&self, log: &L) -> Result<Vec<TableModel>, Self::Error> {
+        let names: Vec<String> = self
+            .connection
+            .prepare(self.warehouse.select_landed_tables().as_str())?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut tables = Vec::new();
+
+        for name in names {
+            let Some(id) = log.landed_table_id(&name) else {
+                continue;
+            };
+            let landed = TablePath::new(self.warehouse.change_log_namespace().clone(), &name);
+            let key: Vec<ColumnName> = self
+                .fields(&landed, &log.landed_key())?
+                .into_iter()
+                .map(|(name, _)| ColumnName::from(name.as_str()))
+                .collect();
+            let columns = self
+                .fields(&landed, &log.landed_columns())?
+                .into_iter()
+                .map(|(name, landed)| {
+                    let optional = !key.iter().any(|key| key.as_str() == name);
+
+                    ColumnModel::new(
+                        &name,
+                        &landed,
+                        self.warehouse.landed_column_type(&landed),
+                        optional,
+                        None,
+                    )
+                })
+                .collect();
+
+            tables.push(TableModel::new(id, columns, key.into_iter().collect()));
+        }
+
+        Ok(tables)
+    }
+}
+
+impl<R> DuckDbClient<R> {
+    fn fields(&self, table: &TablePath, path: &ColumnPath) -> Result<Vec<(String, String)>, Error> {
+        self.connection
+            .prepare(self.warehouse.describe_fields(table, path).as_str())?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -179,16 +232,19 @@ mod tests {
     use crate::landing::Landed;
     use crate::sink::duckdb::S3Sink;
     use crate::source::debezium::Debezium;
+    use crate::source::debezium::Dialect;
     use crate::source::debezium::mysql::MySql;
+    use crate::source::debezium::postgres::Postgres;
     use crate::source::debezium::tests::described;
     use chrono::DateTime;
     use lithify_build::artifact::UnbuildableArtifact;
     use lithify_build::sink::TablePath;
+    use lithify_build::source::ReplayedStatements;
     use lithify_pipeline::build_log::Latest;
     use lithify_pipeline::build_log::{
         BuildLog, Run, Series, Status, TableBuilt, UnreadableBuildLog,
     };
-    use lithify_schema::event::{MalformedEvent, SchemaChange};
+    use lithify_schema::event::{MalformedEvent, SchemaChange, TableChange};
     use lithify_schema::listener::OutOfOrder;
     use lithify_schema::model::TableId;
     use lithify_schema::position::{Coordinate, Position};
@@ -679,6 +735,75 @@ mod tests {
         assert!(changes.is_err());
     }
 
+    async fn opened_over_landed_rows<D: Dialect>(prefix: &str, dialect: D) -> Vec<String>
+    where
+        D::Source: FromSql,
+    {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE SCHEMA postgres_shop_cdc;
+                 CREATE TABLE postgres_shop_cdc.\"postgres.shop.people\" AS SELECT * FROM (VALUES
+                   ({'id': 1::BIGINT},
+                    {'after': {'id': 1::BIGINT, 'name': 'Alice', 'born': 7305},
+                     'source': {'lsn': 26738384::BIGINT, 'ts_ms': 1789800000000::BIGINT},
+                     'op': 'c', 'ts_ms': 1789800000000::BIGINT})
+                 ) AS t(key, value);
+                 CREATE TABLE postgres_shop_cdc.\"elsewhere\" AS SELECT 1 AS key, 1 AS value;",
+            )
+            .unwrap();
+        let client = DuckDbClient::new(connection, DuckDbWarehouse::new("postgres_shop_cdc"));
+        let log = Landed::new(
+            Debezium::new(prefix, dialect),
+            S3Sink,
+            &DuckDbWarehouse::new("postgres_shop_cdc"),
+        );
+
+        match client.history::<Error>(&log, &window(0, 1)).await {
+            Ok(history) => history
+                .opened()
+                .iter()
+                .flat_map(|change| change.tables())
+                .map(|change| match change {
+                    TableChange::Created(table) => format!(
+                        "{} ({}) keyed by {:?}",
+                        table.id(),
+                        table
+                            .columns()
+                            .map(|column| format!(
+                                "{} {:?}{}",
+                                column.name(),
+                                column.column_type(),
+                                if column.is_optional() { "?" } else { "" }
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        table.primary_key()
+                    ),
+                    other => described(other),
+                })
+                .collect(),
+            Err(failure) => vec![failure.to_string()],
+        }
+    }
+
+    #[tokio::test]
+    async fn the_tables_of_a_source_that_publishes_no_schema_change_are_read_off_the_rows_they_landed()
+     {
+        assert_eq!(
+            opened_over_landed_rows("postgres", Postgres).await,
+            ["shop.people (id Int64, name Text?, born Int32?) keyed by PrimaryKeyColumn([\"id\"])"]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_rows_of_a_source_that_publishes_schema_changes_tell_nothing_of_its_tables() {
+        let read = opened_over_landed_rows("postgres", MySql).await;
+
+        assert_eq!(read.len(), 1);
+        assert!(read[0].contains("postgres"), "{read:?}");
+    }
+
     #[derive(Debug, Clone, PartialEq, PartialOrd)]
     struct Line(i64);
 
@@ -710,8 +835,27 @@ mod tests {
         }
     }
 
+    impl LandedShape for Ledger {
+        fn landed_table_id(&self, _: &str) -> Option<TableId> {
+            None
+        }
+
+        fn landed_columns(&self) -> ColumnPath {
+            ColumnPath::from("after")
+        }
+
+        fn landed_key(&self) -> ColumnPath {
+            ColumnPath::from("key")
+        }
+
+        fn earliest(&self) -> Line {
+            Line(0)
+        }
+    }
+
     impl SchemaChangeLog for Ledger {
         type Record = String;
+        type History = ReplayedStatements;
 
         fn ddl_landed_table(&self) -> TablePath {
             TablePath::new("ledger", "statements")

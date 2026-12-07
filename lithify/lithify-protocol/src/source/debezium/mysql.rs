@@ -6,6 +6,8 @@ use lithify_schema::model::ColumnType;
 use lithify_schema::position::{Coordinate, Position};
 use lithify_schema::source::ColumnPath;
 
+use lithify_build::source::ReplayedStatements;
+
 use super::Dialect;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -63,6 +65,7 @@ impl Dialect for MySql {
     type Source = MySqlSource;
     type Position = MySqlPosition;
     type Syntax = MySqlDialect;
+    type History = ReplayedStatements;
 
     fn position(&self, source: &Self::Source) -> Self::Position {
         MySqlPosition::from(source)
@@ -81,6 +84,14 @@ impl Dialect for MySql {
             ColumnPath::from("source.file"),
             ColumnPath::from("source.pos"),
         ]
+    }
+
+    fn earliest(&self) -> Self::Position {
+        MySqlPosition {
+            file: String::new(),
+            pos: 0,
+            transaction: None,
+        }
     }
 
     fn coordinates(&self, position: &Self::Position) -> Vec<Coordinate> {

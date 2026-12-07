@@ -5,6 +5,8 @@ use lithify_schema::model::ColumnType;
 use lithify_schema::position::{Coordinate, Position};
 use lithify_schema::source::ColumnPath;
 
+use lithify_build::source::LandedTables;
+
 use super::Dialect;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -41,6 +43,8 @@ impl Dialect for Postgres {
     type Source = PostgresSource;
     type Position = PostgresPosition;
     type Syntax = PostgreSqlDialect;
+    // Logical decoding carries no DDL, so the connector publishes no schema change.
+    type History = LandedTables;
 
     fn position(&self, source: &Self::Source) -> Self::Position {
         PostgresPosition::from(source)
@@ -60,6 +64,10 @@ impl Dialect for Postgres {
 
     fn coordinates(&self, position: &Self::Position) -> Vec<Coordinate> {
         vec![Coordinate::Number(position.lsn)]
+    }
+
+    fn earliest(&self) -> Self::Position {
+        PostgresPosition { lsn: 0 }
     }
 
     fn column_type(&self, type_name: &str, length: Option<u32>, scale: Option<u32>) -> ColumnType {
