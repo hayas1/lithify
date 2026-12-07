@@ -25,4 +25,5 @@ lithify-artifact = { workspace = true }
 mysql = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio-postgres = { workspace = true }
 toml = { workspace = true }
