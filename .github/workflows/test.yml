@@ -38,6 +38,36 @@ jobs:
       - name: Test the change log end to end
         run: ./e2e_test.sh
 
+      - name: Install libduckdb
+        working-directory: .
+        run: scripts/install-clients.sh -y libduckdb
+
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: lithify
+
+      - name: Build the scenario runner
+        working-directory: lithify
+        run: cargo build -p lithify-e2e
+
+      - name: Resolve the stack's hosts from the runner
+        run: echo "127.0.0.1 mysql postgres rustfs bigquery-emulator" | sudo tee -a /etc/hosts
+
+      - name: Run the e2e scenarios
+        working-directory: lithify
+        env:
+          S3_ACCESS_KEY_ID: rustfsadmin
+          S3_SECRET_ACCESS_KEY: rustfsadmin
+        run: |
+          status=0
+          for scenario in lithify-e2e/scenarios/*.toml; do
+            echo "::group::${scenario}"
+            target/debug/lithify-e2e "${scenario}" || status=1
+            echo "::endgroup::"
+          done
+          exit "${status}"
+
       - name: Dump the logs
         if: failure()
         run: docker compose logs --tail 200

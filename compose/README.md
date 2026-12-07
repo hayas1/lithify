@@ -28,7 +28,7 @@ docker compose up -d --build
 ./e2e_test.sh
 ```
 
-`compose/e2e_test.sh` waits for the connectors, changes both source databases, and asserts that the change log reaches BigQuery and DuckDB. `.github/workflows/test.yml` runs it, `compose/connect/register_test.sh`, `scripts/install-clients_test.sh` and the emulator patch's own tests on every push.
+`compose/e2e_test.sh` waits for the connectors, changes both source databases, and asserts that the change log reaches BigQuery and DuckDB. `.github/workflows/test.yml` runs it, then the `lithify-e2e` scenarios in `lithify/lithify-e2e/scenarios` against the same stack, `compose/connect/register_test.sh`, `scripts/install-clients_test.sh` and the emulator patch's own tests on every push.
 
 `compose/.env` holds every default. Override any of them with shell environment variables, which take precedence over `.env`.
 `COMPOSE_PROFILES` selects the sinks: `bigquery-emulator` or `bigquery`, and `rustfs` or `s3`.
