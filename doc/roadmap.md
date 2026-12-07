@@ -126,7 +126,7 @@ The change log only replays if the source and sink connectors write it the way a
 | Support | Why | Status | Target |
 | --- | --- | --- | --- |
 | Reconcile against the source | Row counts and checksums of a snapshot compared with the source database at the same position | Partial: end-to-end scenarios only | |
-| Test on the store a warehouse builds in | A DuckDB warehouse always builds in object storage, reading tables through `read_parquet` and writing them with `COPY`, so tests that build on native tables in memory leave that path unexercised, such as parquet files written before a column was added reading it as null; a store over a local directory would run the same statements in tests, and leave the native tables to no one | Not started: the store is only checked by the statements it writes, `compose/e2e_test.sh` does not run lithify, and `DuckDbWarehouse::new` builds on native tables nothing but tests use | |
+| Test on the store a warehouse builds in | A DuckDB warehouse always builds in object storage, reading tables through `read_parquet` and writing them with `COPY`, so tests that build on native tables in memory leave that path unexercised, such as parquet files written before a column was added reading it as null; a store over a local directory would run the same statements in tests, and leave the native tables to no one | Not started: the store is only checked by the statements it writes, only the `lithify-e2e` scenarios exercise it, against the compose stack, and `DuckDbWarehouse::new` builds on native tables nothing but tests use | |
 
 ### Lifecycle
 

@@ -25,10 +25,9 @@ Run from WSL (bind mounts are resolved against the host path).
 ```sh
 docker network create devcontainer-network   # once
 docker compose up -d --build
-./e2e_test.sh
 ```
 
-`compose/e2e_test.sh` waits for the connectors, changes both source databases, and asserts that the change log reaches BigQuery and DuckDB. `.github/workflows/test.yml` runs it, then the `lithify-e2e` scenarios in `lithify/lithify-e2e/scenarios` against the same stack, `compose/connect/register_test.sh`, `scripts/install-clients_test.sh` and the emulator patch's own tests on every push.
+The end to end tests are the `lithify-e2e` scenarios in `lithify/lithify-e2e/scenarios`: each changes a source database, builds with lithify into the sinks, and compares what was built with the source. Run one with `cargo run -p lithify-e2e -- lithify-e2e/scenarios/people.toml` from `lithify/` once the connectors run; outside `devcontainer-network`, map the service names (`mysql`, `rustfs`, `bigquery-emulator`) to `127.0.0.1` first, as CI does. `.github/workflows/test.yml` runs them, `compose/connect/register_test.sh`, `scripts/install-clients_test.sh` and the emulator patch's own tests on every push.
 
 `compose/.env` holds every default. Override any of them with shell environment variables, which take precedence over `.env`.
 `COMPOSE_PROFILES` selects the sinks: `bigquery-emulator` or `bigquery`, and `rustfs` or `s3`.

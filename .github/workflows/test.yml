@@ -58,11 +58,19 @@ jobs:
         working-directory: lithify
         run: cargo build -p lithify-e2e
 
-      - name: Test the change log end to end
-        run: ./e2e_test.sh
-
       - name: Resolve the stack's hosts from the runner
         run: echo "127.0.0.1 mysql postgres rustfs bigquery-emulator" | sudo tee -a /etc/hosts
+
+      - name: Wait for the connectors to run
+        run: |
+          for attempt in $(seq 60); do
+            running=$(docker compose exec -T connect curl -fsS 'http://localhost:8083/connectors?expand=status' |
+              grep -o '"connector":{"state":"RUNNING"' | wc -l) || running=0
+            [ "${running}" -eq 6 ] && exit 0
+            sleep 5
+          done
+          echo "::error::the connectors did not all run" >&2
+          exit 1
 
       - name: Run the e2e scenarios
         working-directory: lithify
