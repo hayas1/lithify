@@ -51,16 +51,8 @@ jobs:
       - name: Start the stack
         run: docker compose up -d
 
-      - name: Install libduckdb
-        working-directory: .
-        run: scripts/install-clients.sh -y libduckdb
-
-      - name: Cache the Rust build
-        uses: actions/cache@v4
-        with:
-          path: lithify/target
-          key: ${{ github.job }}-${{ runner.os }}-${{ hashFiles('lithify/**/Cargo.toml') }}
-          restore-keys: ${{ github.job }}-${{ runner.os }}-
+      - name: Set up the Rust workspace
+        uses: ./.github/actions/setup-rust
 
       - name: Build the scenario runner
         working-directory: lithify
@@ -103,16 +95,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install libduckdb
-        working-directory: .
-        run: scripts/install-clients.sh -y libduckdb
-
-      - name: Cache the Rust build
-        uses: actions/cache@v4
-        with:
-          path: lithify/target
-          key: ${{ github.job }}-${{ runner.os }}-${{ hashFiles('lithify/**/Cargo.toml') }}
-          restore-keys: ${{ github.job }}-${{ runner.os }}-
+      - name: Set up the Rust workspace
+        uses: ./.github/actions/setup-rust
 
       - name: Check the formatting
         run: cargo fmt --all --check

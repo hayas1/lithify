@@ -1,0 +1,16 @@
+name: Set up the Rust workspace
+description: Install libduckdb and restore the build cache of the lithify workspace
+
+runs:
+  using: composite
+  steps:
+    - name: Install libduckdb
+      shell: bash
+      run: scripts/install-clients.sh -y libduckdb
+
+    - name: Cache the Rust build
+      uses: actions/cache@v4
+      with:
+        path: lithify/target
+        key: ${{ github.job }}-${{ runner.os }}-${{ hashFiles('lithify/**/Cargo.toml') }}
+        restore-keys: ${{ github.job }}-${{ runner.os }}-
