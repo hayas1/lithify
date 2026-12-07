@@ -104,7 +104,7 @@ impl Dialect for Postgres {
 mod tests {
     use super::super::Debezium;
     use super::*;
-    use lithify_schema::event::{Hint, MalformedEvent};
+    use lithify_schema::event::{DdlHint, MalformedEvent};
     use lithify_schema::model::{ColumnType, TableId};
     use serde_json::{Value, json};
 
@@ -224,7 +224,7 @@ mod tests {
 
         assert_eq!(
             change.hints().next(),
-            Some(&Hint::ColumnRename {
+            Some(&DdlHint::ColumnRename {
                 table: TableId::new("shop", "customers"),
                 from: "name".into(),
                 to: "full_name".into(),

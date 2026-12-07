@@ -14,5 +14,5 @@ pub use change_log::{Log, Offset, Untold};
 pub use engine::Engine;
 pub use landing::ReplicaLanding;
 pub use recorder::Recorder;
-pub use replica::{CellValue, ColumnDdl, Ddl, Dml, Mutation, Placed, Replica, ReplicaDump, Row};
+pub use replica::{CellValue, ColumnDdl, Ddl, Dml, Mutation, Position, Replica, ReplicaDump, Row};
 pub use shards::Shards;

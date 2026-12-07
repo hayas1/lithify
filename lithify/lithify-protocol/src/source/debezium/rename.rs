@@ -1,7 +1,7 @@
 use sqlparser::ast::{AlterTable, AlterTableOperation, ObjectName, RenameTableNameKind, Statement};
 use sqlparser::parser::Parser;
 
-use lithify_schema::event::Hint;
+use lithify_schema::event::DdlHint;
 use lithify_schema::model::TableId;
 
 pub struct RenameReader<S> {
@@ -13,7 +13,7 @@ impl<S: sqlparser::dialect::Dialect> RenameReader<S> {
         Self { dialect }
     }
 
-    pub fn read(&self, ddl: &str, schema: &str) -> Vec<Hint> {
+    pub fn read(&self, ddl: &str, schema: &str) -> Vec<DdlHint> {
         Parser::parse_sql(&self.dialect, ddl)
             .unwrap_or_default()
             .iter()
@@ -21,11 +21,11 @@ impl<S: sqlparser::dialect::Dialect> RenameReader<S> {
             .collect()
     }
 
-    fn statement(statement: &Statement, schema: &str) -> Vec<Hint> {
+    fn statement(statement: &Statement, schema: &str) -> Vec<DdlHint> {
         match statement {
             Statement::RenameTable(renames) => renames
                 .iter()
-                .map(|rename| Hint::TableRename {
+                .map(|rename| DdlHint::TableRename {
                     from: Self::id(&rename.old_name, schema),
                     to: Self::id(&rename.new_name, schema),
                 })
@@ -35,12 +35,12 @@ impl<S: sqlparser::dialect::Dialect> RenameReader<S> {
         }
     }
 
-    fn alter(alter: &AlterTable, schema: &str) -> Vec<Hint> {
+    fn alter(alter: &AlterTable, schema: &str) -> Vec<DdlHint> {
         let table = Self::id(&alter.name, schema);
         let columns = alter
             .operations
             .iter()
-            .filter_map(|operation| Self::column(operation, &table));
+            .flat_map(|operation| Self::columns(operation, &table));
         let tables = alter
             .operations
             .iter()
@@ -49,7 +49,7 @@ impl<S: sqlparser::dialect::Dialect> RenameReader<S> {
         columns.chain(tables).collect()
     }
 
-    fn column(operation: &AlterTableOperation, table: &TableId) -> Option<Hint> {
+    fn columns(operation: &AlterTableOperation, table: &TableId) -> Vec<DdlHint> {
         let (from, to) = match operation {
             AlterTableOperation::RenameColumn {
                 old_column_name,
@@ -58,21 +58,33 @@ impl<S: sqlparser::dialect::Dialect> RenameReader<S> {
             AlterTableOperation::ChangeColumn {
                 old_name, new_name, ..
             } => (old_name, new_name),
-            _ => return None,
+            AlterTableOperation::DropColumn { column_names, .. } => {
+                return column_names
+                    .iter()
+                    .map(|column| DdlHint::ColumnDrop {
+                        table: table.clone(),
+                        column: column.value.clone().into(),
+                    })
+                    .collect();
+            }
+            _ => return Vec::new(),
         };
 
-        (from != to).then(|| Hint::ColumnRename {
-            table: table.clone(),
-            from: from.value.clone().into(),
-            to: to.value.clone().into(),
-        })
+        (from != to)
+            .then(|| DdlHint::ColumnRename {
+                table: table.clone(),
+                from: from.value.clone().into(),
+                to: to.value.clone().into(),
+            })
+            .into_iter()
+            .collect()
     }
 
-    fn table(operation: &AlterTableOperation, table: &TableId, schema: &str) -> Option<Hint> {
+    fn table(operation: &AlterTableOperation, table: &TableId, schema: &str) -> Option<DdlHint> {
         match operation {
             AlterTableOperation::RenameTable {
                 table_name: RenameTableNameKind::To(name) | RenameTableNameKind::As(name),
-            } => Some(Hint::TableRename {
+            } => Some(DdlHint::TableRename {
                 from: table.clone(),
                 to: Self::id(name, schema),
             }),

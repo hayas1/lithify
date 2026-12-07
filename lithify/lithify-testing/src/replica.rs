@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use lithify_schema::event::{Hint, SchemaChange, TableChange};
+use lithify_schema::event::{DdlHint, SchemaChange, TableChange};
 use lithify_schema::model::{
     ColumnModel, ColumnName, ColumnType, PrimaryKeyColumn, TableId, TableModel,
 };
@@ -141,7 +141,7 @@ impl Ddl {
             Self::Drop(table) => (TableChange::Dropped(table.clone()), vec![]),
             Self::Rename { from, to } => (
                 altered(to),
-                vec![Hint::TableRename {
+                vec![DdlHint::TableRename {
                     from: from.clone(),
                     to: to.clone(),
                 }],
@@ -154,11 +154,11 @@ impl Ddl {
                 altered(renamed.as_ref().unwrap_or(table)),
                 renamed
                     .iter()
-                    .map(|renamed| Hint::TableRename {
+                    .map(|renamed| DdlHint::TableRename {
                         from: table.clone(),
                         to: renamed.clone(),
                     })
-                    .chain(changes.iter().filter_map(|change| change.renaming(table)))
+                    .chain(changes.iter().filter_map(|change| change.hint(table)))
                     .collect(),
             ),
         };
@@ -186,7 +186,7 @@ impl Ddl {
 pub enum ColumnDdl {
     Add {
         column: ColumnModel,
-        placed: Placed,
+        position: Option<Position>,
     },
     Drop(ColumnName),
     Rename {
@@ -196,7 +196,7 @@ pub enum ColumnDdl {
     Change {
         from: ColumnName,
         column: ColumnModel,
-        placed: Placed,
+        position: Option<Position>,
     },
     Rekey(PrimaryKeyColumn),
 }
@@ -205,7 +205,7 @@ impl ColumnDdl {
     pub fn add(column: ColumnModel) -> Self {
         Self::Add {
             column,
-            placed: Placed::Last,
+            position: None,
         }
     }
 
@@ -224,7 +224,7 @@ impl ColumnDdl {
         Self::Change {
             from: column.name().clone(),
             column,
-            placed: Placed::Kept,
+            position: None,
         }
     }
 
@@ -232,7 +232,7 @@ impl ColumnDdl {
         Self::Change {
             from: from.into(),
             column,
-            placed: Placed::Kept,
+            position: None,
         }
     }
 
@@ -240,37 +240,47 @@ impl ColumnDdl {
         Self::Rekey(key.iter().map(|&column| column.into()).collect())
     }
 
-    fn renaming(&self, table: &TableId) -> Option<Hint> {
+    fn hint(&self, table: &TableId) -> Option<DdlHint> {
         let (from, to) = match self {
             Self::Rename { from, to } => (from, to),
             Self::Change { from, column, .. } if from != column.name() => (from, column.name()),
-            Self::Add { .. } | Self::Drop(_) | Self::Change { .. } | Self::Rekey(_) => return None,
+            Self::Drop(column) => {
+                return Some(DdlHint::ColumnDrop {
+                    table: table.clone(),
+                    column: column.clone(),
+                });
+            }
+            Self::Add { .. } | Self::Change { .. } | Self::Rekey(_) => return None,
         };
 
-        Some(Hint::ColumnRename {
+        Some(DdlHint::ColumnRename {
             table: table.clone(),
             from: from.clone(),
             to: to.clone(),
         })
     }
 
-    pub fn placed(self, at: Placed) -> Self {
+    pub fn placed(self, at: Position) -> Self {
+        self.positioned(Some(at))
+    }
+
+    fn positioned(self, position: Option<Position>) -> Self {
         match self {
-            Self::Add { column, .. } => Self::Add { column, placed: at },
+            Self::Add { column, .. } => Self::Add { column, position },
             Self::Change { from, column, .. } => Self::Change {
                 from,
                 column,
-                placed: at,
+                position,
             },
             unplaced @ (Self::Drop(_) | Self::Rename { .. } | Self::Rekey(_)) => unplaced,
         }
     }
 }
 
+/// Where `FIRST` or `AFTER` puts a column a statement adds or changes. A statement that names
+/// neither adds its column last and leaves a changed column where it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Placed {
-    Kept,
-    Last,
+pub enum Position {
     First,
     After(ColumnName),
 }
@@ -308,6 +318,66 @@ impl Replica {
                 changes,
             },
         )
+    }
+
+    pub fn alter_one(self, at: Ts<Event>, table: &TableId, change: ColumnDdl) -> Self {
+        self.alter(at, table, vec![change])
+    }
+
+    /// Adds `column` at `position`, or last given `None`, as `ADD COLUMN ... [FIRST | AFTER]` does.
+    pub fn add_column(
+        self,
+        at: Ts<Event>,
+        table: &TableId,
+        column: ColumnModel,
+        position: impl Into<Option<Position>>,
+    ) -> Self {
+        self.alter_one(
+            at,
+            table,
+            ColumnDdl::add(column).positioned(position.into()),
+        )
+    }
+
+    pub fn drop_column(self, at: Ts<Event>, table: &TableId, name: &str) -> Self {
+        self.alter_one(at, table, ColumnDdl::drop(name))
+    }
+
+    pub fn rename_column(self, at: Ts<Event>, table: &TableId, from: &str, to: &str) -> Self {
+        self.alter_one(at, table, ColumnDdl::rename(from, to))
+    }
+
+    /// Retypes `column` and moves it to `position`, or leaves it where it was given `None`.
+    pub fn modify_column(
+        self,
+        at: Ts<Event>,
+        table: &TableId,
+        column: ColumnModel,
+        position: impl Into<Option<Position>>,
+    ) -> Self {
+        self.alter_one(
+            at,
+            table,
+            ColumnDdl::modify(column).positioned(position.into()),
+        )
+    }
+
+    /// Renames and retypes `from` into `column` and moves it to `position`, or leaves it where
+    /// it was given `None`.
+    pub fn change_column(
+        self,
+        at: Ts<Event>,
+        table: &TableId,
+        from: &str,
+        column: ColumnModel,
+        position: impl Into<Option<Position>>,
+    ) -> Self {
+        let change = ColumnDdl::change(from, column).positioned(position.into());
+        self.alter_one(at, table, change)
+    }
+
+    pub fn rekey(self, at: Ts<Event>, table: &TableId, key: &[&str]) -> Self {
+        self.alter_one(at, table, ColumnDdl::rekey(key))
     }
 
     pub fn alter_into(
@@ -551,7 +621,7 @@ impl TableRows {
         let mut key = self.model.primary_key().clone();
 
         match change {
-            ColumnDdl::Add { column, placed } => {
+            ColumnDdl::Add { column, position } => {
                 let default = column
                     .default_value()
                     .map_or(CellValue::Null, CellValue::from)
@@ -560,7 +630,7 @@ impl TableRows {
                     row.insert(column.name().clone(), default.clone());
                 }
                 let last = columns.len();
-                placed.place(&mut columns, column.clone(), last);
+                Self::place(&mut columns, column.clone(), position.as_ref(), last);
             }
             ColumnDdl::Drop(name) => {
                 columns.retain(|column| column.name() != name);
@@ -578,14 +648,14 @@ impl TableRows {
             ColumnDdl::Change {
                 from,
                 column,
-                placed,
+                position,
             } => {
                 let at = columns
                     .iter()
                     .position(|held| held.name() == from)
                     .unwrap_or_else(|| panic!("{from} is changed before it is added"));
                 columns.remove(at);
-                placed.place(&mut columns, column.clone(), at);
+                Self::place(&mut columns, column.clone(), position.as_ref(), at);
                 self.carry(from, column.name());
                 for row in self.rows.values_mut() {
                     let value = row.remove(column.name()).unwrap_or(CellValue::Null);
@@ -641,13 +711,18 @@ impl TableRows {
     }
 }
 
-impl Placed {
-    fn place(&self, columns: &mut Vec<ColumnModel>, column: ColumnModel, kept: usize) {
-        let at = match self {
-            Self::Kept => kept,
-            Self::Last => columns.len(),
-            Self::First => 0,
-            Self::After(name) => {
+impl TableRows {
+    /// Puts `column` where `position` says, or at `unsaid` when the statement names no position.
+    fn place(
+        columns: &mut Vec<ColumnModel>,
+        column: ColumnModel,
+        position: Option<&Position>,
+        unsaid: usize,
+    ) {
+        let at = match position {
+            None => unsaid,
+            Some(Position::First) => 0,
+            Some(Position::After(name)) => {
                 columns
                     .iter()
                     .position(|held| held.name() == name)
@@ -662,7 +737,7 @@ impl Placed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lithify_schema::event::{Hint, SchemaChange, TableChange};
+    use lithify_schema::event::{DdlHint, SchemaChange, TableChange};
 
     fn at(millis: i64) -> Ts<Event> {
         Ts::try_from(millis).unwrap()
@@ -780,7 +855,7 @@ mod tests {
         );
     }
 
-    fn told(changes: &[SchemaChange<Offset>]) -> Vec<(Vec<TableChange>, Vec<Hint>)> {
+    fn told(changes: &[SchemaChange<Offset>]) -> Vec<(Vec<TableChange>, Vec<DdlHint>)> {
         changes
             .iter()
             .map(|change| {
@@ -824,7 +899,7 @@ mod tests {
                     vec![id(), text("name")],
                     ["id"].into()
                 ))],
-                vec![Hint::TableRename {
+                vec![DdlHint::TableRename {
                     from: people(),
                     to: persons()
                 }]
@@ -835,7 +910,7 @@ mod tests {
     #[test]
     fn a_replica_tells_a_column_renamed_with_a_hint_of_its_old_name() {
         let history = created()
-            .alter(at(2), &people(), vec![ColumnDdl::rename("name", "title")])
+            .rename_column(at(2), &people(), "name", "title")
             .history(&Window::new(at(1), at(5)));
 
         assert_eq!(
@@ -846,7 +921,7 @@ mod tests {
                     vec![id(), text("title")],
                     ["id"].into()
                 ))],
-                vec![Hint::ColumnRename {
+                vec![DdlHint::ColumnRename {
                     table: people(),
                     from: "name".into(),
                     to: "title".into()
@@ -930,7 +1005,7 @@ mod tests {
     #[test]
     fn a_column_added_fills_the_rows_already_there_with_its_default() {
         let tier = ColumnModel::new("tier", "VARCHAR", ColumnType::Text, true, Some("gold"));
-        let replica = replica().alter(at(5), &people(), vec![ColumnDdl::add(tier)]);
+        let replica = replica().add_column(at(5), &people(), tier, None);
 
         assert_eq!(
             replica.dump(at(6)).rows(&people()),
@@ -945,15 +1020,12 @@ mod tests {
     #[test]
     fn a_column_added_lands_where_the_statement_placed_it() {
         let replica = created()
-            .alter(
-                at(1),
-                &people(),
-                vec![ColumnDdl::add(text("tier")).placed(Placed::First)],
-            )
-            .alter(
+            .add_column(at(1), &people(), text("tier"), Position::First)
+            .add_column(
                 at(2),
                 &people(),
-                vec![ColumnDdl::add(text("email")).placed(Placed::After("id".into()))],
+                text("email"),
+                Position::After("id".into()),
             );
 
         assert_eq!(
@@ -964,7 +1036,7 @@ mod tests {
 
     #[test]
     fn a_column_dropped_leaves_every_row() {
-        let replica = replica().alter(at(5), &people(), vec![ColumnDdl::drop("name")]);
+        let replica = replica().drop_column(at(5), &people(), "name");
 
         assert_eq!(
             replica.dump(at(6)).rows(&people()),
@@ -974,7 +1046,7 @@ mod tests {
 
     #[test]
     fn a_column_renamed_carries_its_values_under_its_new_name() {
-        let replica = replica().alter(at(5), &people(), vec![ColumnDdl::rename("name", "label")]);
+        let replica = replica().rename_column(at(5), &people(), "name", "label");
 
         assert_eq!(
             replica.dump(at(6)).rows(&people()),
@@ -995,16 +1067,11 @@ mod tests {
                 &people(),
                 &[("id", 2.into()), ("name", "Bob".into())],
             )
-            .alter(
+            .modify_column(
                 at(3),
                 &people(),
-                vec![ColumnDdl::modify(ColumnModel::new(
-                    "name",
-                    "BIGINT",
-                    ColumnType::Int64,
-                    true,
-                    None,
-                ))],
+                ColumnModel::new("name", "BIGINT", ColumnType::Int64, true, None),
+                None,
             );
 
         assert_eq!(
@@ -1020,7 +1087,7 @@ mod tests {
     fn a_column_retyped_into_text_holds_its_numbers_as_text() {
         let replica = created()
             .insert(at(1), &people(), &[("id", 1.into())])
-            .alter(at(2), &people(), vec![ColumnDdl::modify(text("id"))]);
+            .modify_column(at(2), &people(), text("id"), None);
 
         assert_eq!(
             replica.dump(at(3)).rows(&people()),
@@ -1030,11 +1097,8 @@ mod tests {
 
     #[test]
     fn a_column_changed_is_renamed_retyped_and_moved_at_once() {
-        let replica = replica().alter(
-            at(5),
-            &people(),
-            vec![ColumnDdl::change("name", text("label")).placed(Placed::First)],
-        );
+        let replica =
+            replica().change_column(at(5), &people(), "name", text("label"), Position::First);
 
         assert_eq!(names(&replica, 6, &people()), ["label", "id"]);
         assert_eq!(
@@ -1045,7 +1109,7 @@ mod tests {
 
     #[test]
     fn a_renamed_key_column_keeps_the_key_on_it() {
-        let replica = replica().alter(at(5), &people(), vec![ColumnDdl::rename("id", "person_id")]);
+        let replica = replica().rename_column(at(5), &people(), "id", "person_id");
 
         assert_eq!(
             replica
@@ -1061,13 +1125,11 @@ mod tests {
 
     #[test]
     fn a_table_rekeyed_holds_each_row_under_its_new_key() {
-        let replica = replica()
-            .alter(at(5), &people(), vec![ColumnDdl::rekey(&["name"])])
-            .update(
-                at(6),
-                &people(),
-                &[("id", 7.into()), ("name", "Alicia".into())],
-            );
+        let replica = replica().rekey(at(5), &people(), &["name"]).update(
+            at(6),
+            &people(),
+            &[("id", 7.into()), ("name", "Alicia".into())],
+        );
 
         assert_eq!(
             replica.dump(at(7)).rows(&people()),

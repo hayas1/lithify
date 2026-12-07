@@ -12,7 +12,7 @@ use lithify_schema::source::SchemaHistory;
 use lithify_schema::ts::{Event, Ts};
 use lithify_schema::window::Window;
 use lithify_testing::artifact::Mirror;
-use lithify_testing::{ColumnDdl, Engine, Log, Offset, Replica, Untold};
+use lithify_testing::{Engine, Log, Offset, Replica, Untold};
 
 fn at(millis: i64) -> Ts<Event> {
     Ts::try_from(millis).unwrap()
@@ -259,16 +259,17 @@ impl Source {
             }
             Statement::Add(name) if self.standing.contains(NAMES[name]) => {
                 self.columns += 1;
-                replica.alter(
+                replica.add_column(
                     at,
                     &table(NAMES[name]),
-                    vec![ColumnDdl::add(ColumnModel::new(
+                    ColumnModel::new(
                         &format!("column_{}", self.columns),
                         "BIGINT",
                         ColumnType::Int64,
                         true,
                         None,
-                    ))],
+                    ),
+                    None,
                 )
             }
             _ => replica,

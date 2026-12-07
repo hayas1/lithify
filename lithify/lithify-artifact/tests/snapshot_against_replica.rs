@@ -12,7 +12,7 @@ use lithify_pipeline::schedule::{Schedule, Timeline};
 use lithify_schema::model::{ColumnModel, ColumnType, TableId, TableModel};
 use lithify_schema::ts::{Event, Ts};
 use lithify_schema::window::Window;
-use lithify_testing::{CellValue, ColumnDdl, Placed, Replica, Row, Shards};
+use lithify_testing::{CellValue, ColumnDdl, Position, Replica, Row, Shards};
 
 const DAY: i64 = 86_400_000;
 
@@ -120,7 +120,7 @@ async fn a_snapshot_holds_what_the_source_held_as_its_window_closed() {
 async fn a_snapshot_holds_a_column_added_within_its_window_as_the_source_held_it() {
     let tier = ColumnModel::new("tier", "VARCHAR", ColumnType::Text, true, Some("gold"));
     let replica = replica()
-        .alter(at(DAY + 4_000), people().id(), vec![ColumnDdl::add(tier)])
+        .add_column(at(DAY + 4_000), people().id(), tier, None)
         .update(
             at(DAY + 5_000),
             people().id(),
@@ -147,11 +147,7 @@ async fn a_snapshot_holds_a_column_added_within_its_window_as_the_source_held_it
 
 #[tokio::test]
 async fn a_snapshot_leaves_out_a_column_dropped_within_its_window_as_the_source_did() {
-    let replica = replica().alter(
-        at(DAY + 4_000),
-        people().id(),
-        vec![ColumnDdl::drop("name")],
-    );
+    let replica = replica().drop_column(at(DAY + 4_000), people().id(), "name");
     let shards = Shards::over(&replica).await;
 
     let first = shards
@@ -170,11 +166,7 @@ async fn a_snapshot_leaves_out_a_column_dropped_within_its_window_as_the_source_
 #[tokio::test]
 async fn a_snapshot_carries_a_column_renamed_within_its_window_under_its_new_name() {
     let replica = replica()
-        .alter(
-            at(DAY + 4_000),
-            people().id(),
-            vec![ColumnDdl::rename("name", "label")],
-        )
+        .rename_column(at(DAY + 4_000), people().id(), "name", "label")
         .insert(
             at(DAY + 5_000),
             people().id(),
@@ -394,11 +386,7 @@ async fn a_snapshot_casts_a_column_retyped_within_its_window_as_the_source_did()
             people().id(),
             &[("id", 1.into()), ("name", "7".into())],
         )
-        .alter(
-            at(DAY + 5_000),
-            people().id(),
-            vec![ColumnDdl::modify(number("name"))],
-        );
+        .modify_column(at(DAY + 5_000), people().id(), number("name"), None);
 
     let (shards, built) = two_days(&replica).await;
 
@@ -415,8 +403,8 @@ async fn a_snapshot_lands_each_column_where_the_statements_placed_it() {
             at(DAY + 4_000),
             people().id(),
             vec![
-                ColumnDdl::add(text("tier")).placed(Placed::First),
-                ColumnDdl::change("name", text("label")).placed(Placed::After("tier".into())),
+                ColumnDdl::add(text("tier")).placed(Position::First),
+                ColumnDdl::change("name", text("label")).placed(Position::After("tier".into())),
             ],
         )
         .insert(
@@ -539,11 +527,7 @@ async fn a_table_rekeyed_within_its_window_is_refused_while_the_others_are_built
             pets.id(),
             &[("id", 1.into()), ("kind", "cat".into())],
         )
-        .alter(
-            at(DAY + 4_000),
-            people().id(),
-            vec![ColumnDdl::rekey(&["id", "name"])],
-        );
+        .rekey(at(DAY + 4_000), people().id(), &["id", "name"]);
 
     let (shards, built) = two_days(&replica).await;
 
@@ -563,7 +547,7 @@ async fn changes_in_the_instant_of_a_schema_change_fall_on_the_side_their_positi
             people().id(),
             &[("id", 1.into()), ("name", "Before".into())],
         )
-        .alter(at(DAY + 4_000), people().id(), vec![ColumnDdl::add(tier)])
+        .add_column(at(DAY + 4_000), people().id(), tier, None)
         .update(
             at(DAY + 4_000),
             people().id(),
@@ -572,6 +556,67 @@ async fn changes_in_the_instant_of_a_schema_change_fall_on_the_side_their_positi
                 ("name", "After".into()),
                 ("tier", "silver".into()),
             ],
+        );
+
+    let (shards, built) = two_days(&replica).await;
+
+    assert_eq!(
+        shards.rows(of(&built, people().id())),
+        held(&replica, *day(1).to(), people().id())
+    );
+}
+
+fn nicknamed_after_a_drop() -> Replica {
+    replica()
+        .add_column(at(DAY + 4_000), people().id(), text("nickname"), None)
+        .update(
+            at(DAY + 4_500),
+            people().id(),
+            &[
+                ("id", 1.into()),
+                ("name", "Ally".into()),
+                ("nickname", "Al".into()),
+            ],
+        )
+        .alter(
+            at(DAY + 5_000),
+            people().id(),
+            vec![
+                ColumnDdl::drop("nickname"),
+                ColumnDdl::rename("name", "nickname"),
+            ],
+        )
+        .insert(
+            at(DAY + 6_000),
+            people().id(),
+            &[("id", 4.into()), ("nickname", "Dee".into())],
+        )
+}
+
+#[tokio::test]
+async fn a_snapshot_carries_a_column_renamed_onto_the_name_of_one_dropped_by_the_same_statement() {
+    let replica = nicknamed_after_a_drop();
+
+    let (shards, built) = two_days(&replica).await;
+
+    assert_eq!(
+        shards.rows(of(&built, people().id())),
+        held(&replica, *day(1).to(), people().id())
+    );
+}
+
+#[tokio::test]
+async fn a_snapshot_fills_a_column_dropped_and_added_again_by_one_statement_as_the_source_did() {
+    let replica = replica()
+        .alter(
+            at(DAY + 4_000),
+            people().id(),
+            vec![ColumnDdl::drop("name"), ColumnDdl::add(text("name"))],
+        )
+        .insert(
+            at(DAY + 5_000),
+            people().id(),
+            &[("id", 4.into()), ("name", "Dee".into())],
         );
 
     let (shards, built) = two_days(&replica).await;
