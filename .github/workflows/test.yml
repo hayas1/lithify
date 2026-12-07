@@ -9,7 +9,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: compose
@@ -26,6 +26,15 @@ jobs:
       - name: Validate the compose file
         run: docker compose config --quiet
 
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: compose
+    steps:
+      - uses: actions/checkout@v5
+
       - name: Create the compose network
         run: docker network create devcontainer-network
 
@@ -35,9 +44,6 @@ jobs:
       - name: Start the stack
         run: docker compose up -d
 
-      - name: Test the change log end to end
-        run: ./e2e_test.sh
-
       - name: Install libduckdb
         working-directory: .
         run: scripts/install-clients.sh -y libduckdb
@@ -45,17 +51,16 @@ jobs:
       - name: Cache the Rust build
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            lithify/target
-          key: e2e-cargo-${{ runner.os }}-${{ hashFiles('lithify/**/Cargo.toml') }}
-          restore-keys: e2e-cargo-${{ runner.os }}-
+          path: lithify/target
+          key: e2e-${{ runner.os }}-${{ hashFiles('lithify/**/Cargo.toml') }}
+          restore-keys: e2e-${{ runner.os }}-
 
       - name: Build the scenario runner
         working-directory: lithify
         run: cargo build -p lithify-e2e
+
+      - name: Test the change log end to end
+        run: ./e2e_test.sh
 
       - name: Resolve the stack's hosts from the runner
         run: echo "127.0.0.1 mysql postgres rustfs bigquery-emulator" | sudo tee -a /etc/hosts
