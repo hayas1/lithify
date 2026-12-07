@@ -316,6 +316,36 @@ impl Replica {
         )
     }
 
+    pub fn add_column(self, at: Ts<Event>, table: &TableId, column: ColumnModel) -> Self {
+        self.alter(at, table, vec![ColumnDdl::add(column)])
+    }
+
+    pub fn drop_column(self, at: Ts<Event>, table: &TableId, name: &str) -> Self {
+        self.alter(at, table, vec![ColumnDdl::drop(name)])
+    }
+
+    pub fn rename_column(self, at: Ts<Event>, table: &TableId, from: &str, to: &str) -> Self {
+        self.alter(at, table, vec![ColumnDdl::rename(from, to)])
+    }
+
+    pub fn modify_column(self, at: Ts<Event>, table: &TableId, column: ColumnModel) -> Self {
+        self.alter(at, table, vec![ColumnDdl::modify(column)])
+    }
+
+    pub fn change_column(
+        self,
+        at: Ts<Event>,
+        table: &TableId,
+        from: &str,
+        column: ColumnModel,
+    ) -> Self {
+        self.alter(at, table, vec![ColumnDdl::change(from, column)])
+    }
+
+    pub fn rekey(self, at: Ts<Event>, table: &TableId, key: &[&str]) -> Self {
+        self.alter(at, table, vec![ColumnDdl::rekey(key)])
+    }
+
     pub fn alter_into(
         self,
         at: Ts<Event>,
@@ -838,10 +868,64 @@ mod tests {
         );
     }
 
+    /// Runs one column change through the method named for it. The match has no wildcard, so a
+    /// new `ColumnDdl` variant fails to compile here until it gets a method or is kept on `alter`.
+    fn alter_one(replica: Replica, at: Ts<Event>, table: &TableId, change: ColumnDdl) -> Replica {
+        match change {
+            ColumnDdl::Add {
+                column,
+                placed: Placed::Last,
+            } => replica.add_column(at, table, column),
+            ColumnDdl::Drop(name) => replica.drop_column(at, table, name.as_str()),
+            ColumnDdl::Rename { from, to } => {
+                replica.rename_column(at, table, from.as_str(), to.as_str())
+            }
+            ColumnDdl::Change {
+                from,
+                column,
+                placed: Placed::Kept,
+            } if &from == column.name() => replica.modify_column(at, table, column),
+            ColumnDdl::Change {
+                from,
+                column,
+                placed: Placed::Kept,
+            } => replica.change_column(at, table, from.as_str(), column),
+            ColumnDdl::Rekey(key) => {
+                let key: Vec<_> = key.columns().map(ColumnName::as_str).collect();
+                replica.rekey(at, table, &key)
+            }
+            placed @ (ColumnDdl::Add { .. } | ColumnDdl::Change { .. }) => {
+                replica.alter(at, table, vec![placed])
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_change_made_by_its_own_method_is_recorded_as_the_same_alter() {
+        let changes = [
+            ColumnDdl::add(text("tier")),
+            ColumnDdl::add(text("tier")).placed(Placed::First),
+            ColumnDdl::drop("name"),
+            ColumnDdl::rename("name", "title"),
+            ColumnDdl::modify(text("name")),
+            ColumnDdl::change("name", text("title")),
+            ColumnDdl::change("name", text("title")).placed(Placed::Last),
+            ColumnDdl::rekey(&["id", "name"]),
+        ];
+
+        for change in changes {
+            assert_eq!(
+                alter_one(created(), at(1), &people(), change.clone()),
+                created().alter(at(1), &people(), vec![change.clone()]),
+                "{change:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_replica_tells_a_column_renamed_with_a_hint_of_its_old_name() {
         let history = created()
-            .alter(at(2), &people(), vec![ColumnDdl::rename("name", "title")])
+            .rename_column(at(2), &people(), "name", "title")
             .history(&Window::new(at(1), at(5)));
 
         assert_eq!(
@@ -936,7 +1020,7 @@ mod tests {
     #[test]
     fn a_column_added_fills_the_rows_already_there_with_its_default() {
         let tier = ColumnModel::new("tier", "VARCHAR", ColumnType::Text, true, Some("gold"));
-        let replica = replica().alter(at(5), &people(), vec![ColumnDdl::add(tier)]);
+        let replica = replica().add_column(at(5), &people(), tier);
 
         assert_eq!(
             replica.dump(at(6)).rows(&people()),
@@ -970,7 +1054,7 @@ mod tests {
 
     #[test]
     fn a_column_dropped_leaves_every_row() {
-        let replica = replica().alter(at(5), &people(), vec![ColumnDdl::drop("name")]);
+        let replica = replica().drop_column(at(5), &people(), "name");
 
         assert_eq!(
             replica.dump(at(6)).rows(&people()),
@@ -980,7 +1064,7 @@ mod tests {
 
     #[test]
     fn a_column_renamed_carries_its_values_under_its_new_name() {
-        let replica = replica().alter(at(5), &people(), vec![ColumnDdl::rename("name", "label")]);
+        let replica = replica().rename_column(at(5), &people(), "name", "label");
 
         assert_eq!(
             replica.dump(at(6)).rows(&people()),
@@ -1001,16 +1085,10 @@ mod tests {
                 &people(),
                 &[("id", 2.into()), ("name", "Bob".into())],
             )
-            .alter(
+            .modify_column(
                 at(3),
                 &people(),
-                vec![ColumnDdl::modify(ColumnModel::new(
-                    "name",
-                    "BIGINT",
-                    ColumnType::Int64,
-                    true,
-                    None,
-                ))],
+                ColumnModel::new("name", "BIGINT", ColumnType::Int64, true, None),
             );
 
         assert_eq!(
@@ -1026,7 +1104,7 @@ mod tests {
     fn a_column_retyped_into_text_holds_its_numbers_as_text() {
         let replica = created()
             .insert(at(1), &people(), &[("id", 1.into())])
-            .alter(at(2), &people(), vec![ColumnDdl::modify(text("id"))]);
+            .modify_column(at(2), &people(), text("id"));
 
         assert_eq!(
             replica.dump(at(3)).rows(&people()),
@@ -1051,7 +1129,7 @@ mod tests {
 
     #[test]
     fn a_renamed_key_column_keeps_the_key_on_it() {
-        let replica = replica().alter(at(5), &people(), vec![ColumnDdl::rename("id", "person_id")]);
+        let replica = replica().rename_column(at(5), &people(), "id", "person_id");
 
         assert_eq!(
             replica
@@ -1067,13 +1145,11 @@ mod tests {
 
     #[test]
     fn a_table_rekeyed_holds_each_row_under_its_new_key() {
-        let replica = replica()
-            .alter(at(5), &people(), vec![ColumnDdl::rekey(&["name"])])
-            .update(
-                at(6),
-                &people(),
-                &[("id", 7.into()), ("name", "Alicia".into())],
-            );
+        let replica = replica().rekey(at(5), &people(), &["name"]).update(
+            at(6),
+            &people(),
+            &[("id", 7.into()), ("name", "Alicia".into())],
+        );
 
         assert_eq!(
             replica.dump(at(7)).rows(&people()),
