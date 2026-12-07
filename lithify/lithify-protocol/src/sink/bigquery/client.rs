@@ -11,12 +11,11 @@ use lithify_build::sink::{
     ChangeLogSql, Namespace, OpenWarehouse, TablePath, WarehouseClient, WarehouseSql,
 };
 use lithify_build::source::{
-    LandedShape, SchemaChangeLog, SchemaChangeStream, SchemaChanges, Streamed,
+    LandedShape, LandedTable, SchemaChangeLog, SchemaChangeStream, SchemaChanges, Streamed,
 };
 use lithify_build::sql::SqlString;
 use lithify_pipeline::build_log::{BuildLogQuery, BuildLogRow, UnreadableBuildLog};
 use lithify_schema::event::MalformedEvent;
-use lithify_schema::model::TableModel;
 use lithify_schema::window::Window;
 
 use crate::sink::bigquery::BigQueryWarehouse;
@@ -198,7 +197,7 @@ where
         })
     }
 
-    async fn landed_tables(&self, _: &L) -> Result<Vec<TableModel>, Self::Error> {
+    async fn landed_tables(&self, _: &L) -> Result<Vec<LandedTable>, Self::Error> {
         Err(Unqueryable::Uninferable)
     }
 }

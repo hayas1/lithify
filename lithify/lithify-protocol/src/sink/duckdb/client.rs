@@ -4,12 +4,13 @@ use lithify_pipeline::warehouse::WarehouseControl;
 
 use lithify_build::sink::{ChangeLogSql, Namespace, TablePath, WarehouseClient, WarehouseSql};
 use lithify_build::source::{
-    LandedShape, SchemaChangeLog, SchemaChangeStream, SchemaChanges, Streamed,
+    LandedShape, LandedTable, SchemaChangeLog, SchemaChangeStream, SchemaChanges, Streamed,
 };
 use lithify_build::sql::SqlString;
 use lithify_pipeline::build_log::{BuildLogQuery, BuildLogRow};
 use lithify_schema::model::{ColumnModel, ColumnName, TableModel};
 use lithify_schema::source::ColumnPath;
+use lithify_schema::ts::Ts;
 use lithify_schema::window::Window;
 
 use crate::sink::duckdb::DuckDbWarehouse;
@@ -177,7 +178,7 @@ where
         })
     }
 
-    async fn landed_tables(&self, log: &L) -> Result<Vec<TableModel>, Self::Error> {
+    async fn landed_tables(&self, log: &L) -> Result<Vec<LandedTable>, Self::Error> {
         let names: Vec<String> = self
             .connection
             .prepare(self.warehouse.select_landed_tables().as_str())?
@@ -211,11 +212,28 @@ where
                 })
                 .collect();
 
-            tables.push(TableModel::new(id, columns, key.into_iter().collect()));
+            let (first_event, first_processing): (i64, i64) = self.connection.query_row(
+                self.warehouse
+                    .select_first_landed(&landed, &log.event_time(), &log.processing_time())
+                    .as_str(),
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            tables.push(LandedTable {
+                model: TableModel::new(id, columns, key.into_iter().collect()),
+                first_event: instant(first_event)?,
+                first_processing: instant(first_processing)?,
+            });
         }
 
         Ok(tables)
     }
+}
+
+fn instant<A>(millis: i64) -> Result<Ts<A>, Error> {
+    Ts::try_from(millis).map_err(|millis| {
+        Error::FromSqlConversionFailure(0, Type::BigInt, format!("{millis} is no instant").into())
+    })
 }
 
 impl<R> DuckDbClient<R> {
@@ -735,7 +753,11 @@ mod tests {
         assert!(changes.is_err());
     }
 
-    async fn opened_over_landed_rows<D: Dialect>(prefix: &str, dialect: D) -> Vec<String>
+    async fn history_over_landed_rows<D: Dialect>(
+        prefix: &str,
+        dialect: D,
+        window: &Window,
+    ) -> Vec<String>
     where
         D::Source: FromSql,
     {
@@ -747,7 +769,11 @@ mod tests {
                    ({'id': 1::BIGINT},
                     {'after': {'id': 1::BIGINT, 'name': 'Alice', 'born': 7305},
                      'source': {'lsn': 26738384::BIGINT, 'ts_ms': 1789800000000::BIGINT},
-                     'op': 'c', 'ts_ms': 1789800000000::BIGINT})
+                     'op': 'r', 'ts_ms': 1789800000500::BIGINT}),
+                   ({'id': 2::BIGINT},
+                    {'after': {'id': 2::BIGINT, 'name': 'Bob', 'born': NULL},
+                     'source': {'lsn': 26738390::BIGINT, 'ts_ms': 1789800000100::BIGINT},
+                     'op': 'c', 'ts_ms': 1789800000600::BIGINT})
                  ) AS t(key, value);
                  CREATE TABLE postgres_shop_cdc.\"elsewhere\" AS SELECT 1 AS key, 1 AS value;",
             )
@@ -758,15 +784,12 @@ mod tests {
             S3Sink,
             &DuckDbWarehouse::new("postgres_shop_cdc"),
         );
-
-        match client.history::<Error>(&log, &window(0, 1)).await {
-            Ok(history) => history
-                .opened()
-                .iter()
-                .flat_map(|change| change.tables())
-                .map(|change| match change {
+        let described = |side: &str, change: &SchemaChange<D::Position>| {
+            change
+                .tables()
+                .map(|table| match table {
                     TableChange::Created(table) => format!(
-                        "{} ({}) keyed by {:?}",
+                        "{side}: {} ({}) keyed by {:?}, processed at {}{}",
                         table.id(),
                         table
                             .columns()
@@ -778,27 +801,71 @@ mod tests {
                             ))
                             .collect::<Vec<_>>()
                             .join(", "),
-                        table.primary_key()
+                        table.primary_key(),
+                        change.processing_time().milliseconds_since_epoch(),
+                        if change.is_captured() {
+                            ", captured"
+                        } else {
+                            ""
+                        }
                     ),
                     other => described(other),
                 })
+                .collect::<Vec<_>>()
+        };
+
+        match client.history::<Error>(&log, window).await {
+            Ok(history) => history
+                .opened()
+                .iter()
+                .flat_map(|change| described("opened", change))
+                .chain(
+                    history
+                        .within()
+                        .iter()
+                        .flat_map(|change| described("within", change)),
+                )
                 .collect(),
             Err(failure) => vec![failure.to_string()],
         }
     }
 
     #[tokio::test]
-    async fn the_tables_of_a_source_that_publishes_no_schema_change_are_read_off_the_rows_they_landed()
+    async fn a_table_read_off_its_rows_appears_captured_within_the_window_its_first_row_took_place_in()
      {
         assert_eq!(
-            opened_over_landed_rows("postgres", Postgres).await,
-            ["shop.people (id Int64, name Text?, born Int32?) keyed by PrimaryKeyColumn([\"id\"])"]
+            history_over_landed_rows("postgres", Postgres, &window(1789800000000, 1789900000000))
+                .await,
+            [
+                "within: shop.people (id Int64, name Text?, born Int32?) keyed by PrimaryKeyColumn([\"id\"]), processed at 1789800000500, captured"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_table_read_off_its_rows_stands_when_a_later_window_opens() {
+        let read =
+            history_over_landed_rows("postgres", Postgres, &window(1789900000000, 1790000000000))
+                .await;
+
+        assert_eq!(read.len(), 1);
+        assert!(read[0].starts_with("opened: shop.people"), "{read:?}");
+    }
+
+    #[tokio::test]
+    async fn a_table_read_off_its_rows_is_not_there_before_its_first_row_took_place() {
+        assert!(
+            history_over_landed_rows("postgres", Postgres, &window(0, 1789800000000))
+                .await
+                .is_empty()
         );
     }
 
     #[tokio::test]
     async fn the_rows_of_a_source_that_publishes_schema_changes_tell_nothing_of_its_tables() {
-        let read = opened_over_landed_rows("postgres", MySql).await;
+        let read =
+            history_over_landed_rows("postgres", MySql, &window(1789800000000, 1789900000000))
+                .await;
 
         assert_eq!(read.len(), 1);
         assert!(read[0].contains("postgres"), "{read:?}");

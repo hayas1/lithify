@@ -219,6 +219,21 @@ impl DuckDbWarehouse {
         ))
     }
 
+    // When the first row of a landed table took place and was processed, in milliseconds.
+    pub fn select_first_landed(
+        &self,
+        table: &TablePath,
+        event_time: &ColumnPath,
+        processing_time: &ColumnPath,
+    ) -> SqlString {
+        SqlString::from(format!(
+            "SELECT min({}), min({}) FROM {}",
+            self.path(event_time),
+            self.path(processing_time),
+            self.table_ref(table)
+        ))
+    }
+
     // The type a field landed as, which is the type its connector wrote rather than the one the
     // source declares: a date landed as the days since the epoch reads as a whole number.
     pub fn landed_column_type(&self, landed: &str) -> ColumnType {

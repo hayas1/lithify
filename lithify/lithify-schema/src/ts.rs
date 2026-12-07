@@ -21,10 +21,6 @@ pub struct Ts<A> {
 }
 
 impl<A> Ts<A> {
-    pub fn epoch() -> Self {
-        Self::from(DateTime::UNIX_EPOCH)
-    }
-
     pub fn milliseconds_since_epoch(&self) -> i64 {
         self.at.timestamp_millis()
     }
