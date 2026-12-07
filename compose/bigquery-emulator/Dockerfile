@@ -16,7 +16,7 @@ RUN [ "$(go list -m -f '{{.Version}}' github.com/goccy/googlesqlite)" = "${GOOGL
 COPY patches /patches
 RUN git apply --verbose /patches/*.patch
 RUN go test -v -run BigQueryCompat ./internal/contentdata/ ./server/ > /tmp/test.log 2>&1 || { cat /tmp/test.log; exit 1; }; \
-    [ "$(grep -c '^--- PASS' /tmp/test.log)" = 8 ]
+    [ "$(grep -c '^--- PASS' /tmp/test.log)" = 9 ]
 RUN CGO_ENABLED=0 go build -o /go/bin/bigquery-emulator ./cmd/bigquery-emulator
 
 FROM debian:${DEBIAN_VERSION}-slim
