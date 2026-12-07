@@ -70,24 +70,24 @@ fn replica() -> Replica {
 
     Replica::default()
         .create(at(0), people)
-        .insert(
+        .insert_row(
             at(1_000),
             &id,
             &[("id", 1.into()), ("name", "Alice".into())],
         )
-        .insert(at(2_000), &id, &[("id", 2.into()), ("name", "Bob".into())])
-        .update(
+        .insert_row(at(2_000), &id, &[("id", 2.into()), ("name", "Bob".into())])
+        .update_row(
             at(3_000),
             &id,
             &[("id", 1.into()), ("name", "Alicia".into())],
         )
-        .delete(at(DAY + 1_000), &id, &[("id", 2.into())])
-        .insert(
+        .delete_row(at(DAY + 1_000), &id, &[("id", 2.into())])
+        .insert_row(
             at(DAY + 2_000),
             &id,
             &[("id", 3.into()), ("name", CellValue::Null)],
         )
-        .update(
+        .update_row(
             at(DAY + 3_000),
             &id,
             &[("id", 1.into()), ("name", "Ally".into())],
@@ -121,7 +121,7 @@ async fn a_snapshot_holds_a_column_added_within_its_window_as_the_source_held_it
     let tier = ColumnModel::new("tier", "VARCHAR", ColumnType::Text, true, Some("gold"));
     let replica = replica()
         .add_column(at(DAY + 4_000), people().id(), tier, None)
-        .update(
+        .update_row(
             at(DAY + 5_000),
             people().id(),
             &[
@@ -167,7 +167,7 @@ async fn a_snapshot_leaves_out_a_column_dropped_within_its_window_as_the_source_
 async fn a_snapshot_carries_a_column_renamed_within_its_window_under_its_new_name() {
     let replica = replica()
         .rename_column(at(DAY + 4_000), people().id(), "name", "label")
-        .insert(
+        .insert_row(
             at(DAY + 5_000),
             people().id(),
             &[("id", 4.into()), ("label", "Dee".into())],
@@ -375,13 +375,13 @@ async fn two_days(replica: &Replica) -> (Shards, Vec<BuildLog>) {
 #[tokio::test]
 async fn a_snapshot_casts_a_column_retyped_within_its_window_as_the_source_did() {
     let replica = replica()
-        .insert(
+        .insert_row(
             at(DAY + 4_000),
             people().id(),
             &[("id", 5.into()), ("name", "42".into())],
         )
-        .delete(at(DAY + 4_500), people().id(), &[("id", 3.into())])
-        .update(
+        .delete_row(at(DAY + 4_500), people().id(), &[("id", 3.into())])
+        .update_row(
             at(DAY + 4_600),
             people().id(),
             &[("id", 1.into()), ("name", "7".into())],
@@ -402,12 +402,12 @@ async fn a_snapshot_lands_each_column_where_the_statements_placed_it() {
         .alter(
             at(DAY + 4_000),
             people().id(),
-            vec![
-                ColumnDdl::add(text("tier")).placed(Position::First),
-                ColumnDdl::change("name", text("label")).placed(Position::After("tier".into())),
+            &[
+                ColumnDdl::add(text("tier")).positioned(Position::First),
+                ColumnDdl::change("name", text("label")).positioned(Position::After("tier".into())),
             ],
         )
-        .insert(
+        .insert_row(
             at(DAY + 5_000),
             people().id(),
             &[
@@ -434,7 +434,7 @@ async fn a_snapshot_lands_each_column_where_the_statements_placed_it() {
 async fn a_snapshot_of_a_table_renamed_within_its_window_holds_its_rows_under_its_new_name() {
     let replica = replica()
         .rename(at(DAY + 4_000), people().id(), &persons())
-        .insert(
+        .insert_row(
             at(DAY + 5_000),
             &persons(),
             &[("id", 6.into()), ("name", "Eve".into())],
@@ -455,9 +455,9 @@ async fn a_snapshot_of_a_table_renamed_and_altered_by_one_statement_holds_both()
             at(DAY + 4_000),
             people().id(),
             &persons(),
-            vec![ColumnDdl::add(text("tier"))],
+            &[ColumnDdl::add(text("tier"))],
         )
-        .insert(
+        .insert_row(
             at(DAY + 5_000),
             &persons(),
             &[
@@ -498,7 +498,7 @@ async fn a_table_dropped_and_created_again_within_its_window_holds_only_what_it_
                 ["id"].into(),
             ),
         )
-        .insert(
+        .insert_row(
             at(DAY + 6_000),
             people().id(),
             &[("id", 8.into()), ("nickname", "Hal".into())],
@@ -522,7 +522,7 @@ async fn a_table_rekeyed_within_its_window_is_refused_while_the_others_are_built
     );
     let replica = replica()
         .create(at(DAY + 3_500), pets.clone())
-        .insert(
+        .insert_row(
             at(DAY + 3_600),
             pets.id(),
             &[("id", 1.into()), ("kind", "cat".into())],
@@ -542,13 +542,13 @@ async fn a_table_rekeyed_within_its_window_is_refused_while_the_others_are_built
 async fn changes_in_the_instant_of_a_schema_change_fall_on_the_side_their_position_puts_them() {
     let tier = ColumnModel::new("tier", "VARCHAR", ColumnType::Text, true, Some("gold"));
     let replica = replica()
-        .update(
+        .update_row(
             at(DAY + 4_000),
             people().id(),
             &[("id", 1.into()), ("name", "Before".into())],
         )
         .add_column(at(DAY + 4_000), people().id(), tier, None)
-        .update(
+        .update_row(
             at(DAY + 4_000),
             people().id(),
             &[
@@ -569,7 +569,7 @@ async fn changes_in_the_instant_of_a_schema_change_fall_on_the_side_their_positi
 fn nicknamed_after_a_drop() -> Replica {
     replica()
         .add_column(at(DAY + 4_000), people().id(), text("nickname"), None)
-        .update(
+        .update_row(
             at(DAY + 4_500),
             people().id(),
             &[
@@ -581,12 +581,12 @@ fn nicknamed_after_a_drop() -> Replica {
         .alter(
             at(DAY + 5_000),
             people().id(),
-            vec![
+            &[
                 ColumnDdl::drop("nickname"),
                 ColumnDdl::rename("name", "nickname"),
             ],
         )
-        .insert(
+        .insert_row(
             at(DAY + 6_000),
             people().id(),
             &[("id", 4.into()), ("nickname", "Dee".into())],
@@ -611,9 +611,9 @@ async fn a_snapshot_fills_a_column_dropped_and_added_again_by_one_statement_as_t
         .alter(
             at(DAY + 4_000),
             people().id(),
-            vec![ColumnDdl::drop("name"), ColumnDdl::add(text("name"))],
+            &[ColumnDdl::drop("name"), ColumnDdl::add(text("name"))],
         )
-        .insert(
+        .insert_row(
             at(DAY + 5_000),
             people().id(),
             &[("id", 4.into()), ("name", "Dee".into())],

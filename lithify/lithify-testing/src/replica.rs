@@ -260,11 +260,8 @@ impl ColumnDdl {
         })
     }
 
-    pub fn placed(self, at: Position) -> Self {
-        self.positioned(Some(at))
-    }
-
-    fn positioned(self, position: Option<Position>) -> Self {
+    pub fn positioned(self, position: impl Into<Option<Position>>) -> Self {
+        let position = position.into();
         match self {
             Self::Add { column, .. } => Self::Add { column, position },
             Self::Change { from, column, .. } => Self::Change {
@@ -272,7 +269,7 @@ impl ColumnDdl {
                 column,
                 position,
             },
-            unplaced @ (Self::Drop(_) | Self::Rename { .. } | Self::Rekey(_)) => unplaced,
+            unpositioned @ (Self::Drop(_) | Self::Rename { .. } | Self::Rekey(_)) => unpositioned,
         }
     }
 }
@@ -309,19 +306,19 @@ impl Replica {
         )
     }
 
-    pub fn alter(self, at: Ts<Event>, table: &TableId, changes: Vec<ColumnDdl>) -> Self {
+    pub fn alter(self, at: Ts<Event>, table: &TableId, changes: &[ColumnDdl]) -> Self {
         self.mutated(
             at,
             Ddl::Alter {
                 table: table.clone(),
                 renamed: None,
-                changes,
+                changes: changes.to_vec(),
             },
         )
     }
 
     pub fn alter_one(self, at: Ts<Event>, table: &TableId, change: ColumnDdl) -> Self {
-        self.alter(at, table, vec![change])
+        self.alter(at, table, &[change])
     }
 
     /// Adds `column` at `position`, or last given `None`, as `ADD COLUMN ... [FIRST | AFTER]` does.
@@ -332,11 +329,7 @@ impl Replica {
         column: ColumnModel,
         position: impl Into<Option<Position>>,
     ) -> Self {
-        self.alter_one(
-            at,
-            table,
-            ColumnDdl::add(column).positioned(position.into()),
-        )
+        self.alter_one(at, table, ColumnDdl::add(column).positioned(position))
     }
 
     pub fn drop_column(self, at: Ts<Event>, table: &TableId, name: &str) -> Self {
@@ -355,11 +348,7 @@ impl Replica {
         column: ColumnModel,
         position: impl Into<Option<Position>>,
     ) -> Self {
-        self.alter_one(
-            at,
-            table,
-            ColumnDdl::modify(column).positioned(position.into()),
-        )
+        self.alter_one(at, table, ColumnDdl::modify(column).positioned(position))
     }
 
     /// Renames and retypes `from` into `column` and moves it to `position`, or leaves it where
@@ -372,7 +361,7 @@ impl Replica {
         column: ColumnModel,
         position: impl Into<Option<Position>>,
     ) -> Self {
-        let change = ColumnDdl::change(from, column).positioned(position.into());
+        let change = ColumnDdl::change(from, column).positioned(position);
         self.alter_one(at, table, change)
     }
 
@@ -385,19 +374,19 @@ impl Replica {
         at: Ts<Event>,
         table: &TableId,
         renamed: &TableId,
-        changes: Vec<ColumnDdl>,
+        changes: &[ColumnDdl],
     ) -> Self {
         self.mutated(
             at,
             Ddl::Alter {
                 table: table.clone(),
                 renamed: Some(renamed.clone()),
-                changes,
+                changes: changes.to_vec(),
             },
         )
     }
 
-    pub fn insert(self, at: Ts<Event>, table: &TableId, row: &[(&str, CellValue)]) -> Self {
+    pub fn insert_row(self, at: Ts<Event>, table: &TableId, row: &[(&str, CellValue)]) -> Self {
         self.mutated(
             at,
             Dml::Insert {
@@ -407,7 +396,7 @@ impl Replica {
         )
     }
 
-    pub fn update(self, at: Ts<Event>, table: &TableId, row: &[(&str, CellValue)]) -> Self {
+    pub fn update_row(self, at: Ts<Event>, table: &TableId, row: &[(&str, CellValue)]) -> Self {
         self.mutated(
             at,
             Dml::Update {
@@ -417,7 +406,7 @@ impl Replica {
         )
     }
 
-    pub fn delete(self, at: Ts<Event>, table: &TableId, key: &[(&str, CellValue)]) -> Self {
+    pub fn delete_row(self, at: Ts<Event>, table: &TableId, key: &[(&str, CellValue)]) -> Self {
         self.mutated(
             at,
             Dml::Delete {
@@ -768,22 +757,22 @@ mod tests {
 
     fn replica() -> Replica {
         created()
-            .insert(
+            .insert_row(
                 at(1),
                 &people(),
                 &[("id", 1.into()), ("name", "Alice".into())],
             )
-            .insert(
+            .insert_row(
                 at(2),
                 &people(),
                 &[("id", 2.into()), ("name", "Bob".into())],
             )
-            .update(
+            .update_row(
                 at(3),
                 &people(),
                 &[("id", 1.into()), ("name", "Alicia".into())],
             )
-            .delete(at(4), &people(), &[("id", 2.into())])
+            .delete_row(at(4), &people(), &[("id", 2.into())])
     }
 
     fn row(cells: &[(&str, CellValue)]) -> Row {
@@ -822,7 +811,7 @@ mod tests {
             at(3),
             &persons(),
             &pets(),
-            vec![],
+            &[],
         );
 
         assert_eq!(
@@ -871,7 +860,7 @@ mod tests {
     fn a_replica_tells_the_schema_changes_before_a_window_apart_from_the_ones_within_it() {
         let people = TableModel::new(people(), vec![id(), text("name")], ["id"].into());
         let history = created()
-            .insert(at(1), &people.id().clone(), &[("id", 1.into())])
+            .insert_row(at(1), &people.id().clone(), &[("id", 1.into())])
             .drop(at(3), people.id())
             .history(&Window::new(at(2), at(5)));
 
@@ -962,7 +951,7 @@ mod tests {
 
     #[test]
     fn a_row_holds_every_column_of_its_table_even_one_left_unsaid() {
-        let replica = created().insert(at(1), &people(), &[("id", 1.into())]);
+        let replica = created().insert_row(at(1), &people(), &[("id", 1.into())]);
 
         assert_eq!(
             replica.dump(at(2)).rows(&people()),
@@ -996,7 +985,7 @@ mod tests {
             at(5),
             &people(),
             &persons(),
-            vec![ColumnDdl::add(text("tier"))],
+            &[ColumnDdl::add(text("tier"))],
         );
 
         assert_eq!(names(&replica, 6, &persons()), ["id", "name", "tier"]);
@@ -1057,12 +1046,12 @@ mod tests {
     #[test]
     fn a_column_retyped_casts_its_values_into_its_new_type() {
         let replica = created()
-            .insert(
+            .insert_row(
                 at(1),
                 &people(),
                 &[("id", 1.into()), ("name", " 42".into())],
             )
-            .insert(
+            .insert_row(
                 at(2),
                 &people(),
                 &[("id", 2.into()), ("name", "Bob".into())],
@@ -1086,7 +1075,7 @@ mod tests {
     #[test]
     fn a_column_retyped_into_text_holds_its_numbers_as_text() {
         let replica = created()
-            .insert(at(1), &people(), &[("id", 1.into())])
+            .insert_row(at(1), &people(), &[("id", 1.into())])
             .modify_column(at(2), &people(), text("id"), None);
 
         assert_eq!(
@@ -1125,7 +1114,7 @@ mod tests {
 
     #[test]
     fn a_table_rekeyed_holds_each_row_under_its_new_key() {
-        let replica = replica().rekey(at(5), &people(), &["name"]).update(
+        let replica = replica().rekey(at(5), &people(), &["name"]).update_row(
             at(6),
             &people(),
             &[("id", 7.into()), ("name", "Alicia".into())],
@@ -1150,12 +1139,12 @@ mod tests {
     #[test]
     fn changes_of_one_instant_apply_in_the_order_they_were_made() {
         let replica = created()
-            .insert(
+            .insert_row(
                 at(1),
                 &people(),
                 &[("id", 1.into()), ("name", "Alice".into())],
             )
-            .update(
+            .update_row(
                 at(1),
                 &people(),
                 &[("id", 1.into()), ("name", "Alicia".into())],

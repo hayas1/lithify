@@ -45,13 +45,13 @@ fn namespace() -> Namespace {
 fn opened() -> Replica {
     Replica::default()
         .create(at(0), keyed("people"))
-        .insert(
+        .insert_row(
             at(1_000),
             &table("people"),
             &[("id", 1.into()), ("name", "Alice".into())],
         )
         .create(at(2_000), keyed("orders"))
-        .insert(
+        .insert_row(
             at(3_000),
             &table("orders"),
             &[("id", 1.into()), ("name", "pen".into())],
@@ -79,13 +79,13 @@ async fn two_days(replica: &Replica) -> (Vec<BuildLog>, Vec<BuildLog>) {
 async fn a_build_log_says_each_table_passed_through_a_window_as_the_source_did() {
     let replica = opened()
         .create(at(DAY + 1_000), keyed("pets"))
-        .insert(
+        .insert_row(
             at(DAY + 2_000),
             &table("pets"),
             &[("id", 1.into()), ("name", "Tama".into())],
         )
         .rename(at(DAY + 3_000), &table("people"), &table("persons"))
-        .insert(
+        .insert_row(
             at(DAY + 4_000),
             &table("persons"),
             &[("id", 2.into()), ("name", "Bob".into())],
@@ -102,7 +102,7 @@ async fn a_build_log_says_each_table_passed_through_a_window_as_the_source_did()
 async fn a_build_log_folds_each_table_the_window_opened_with_onto_what_closed_it_the_day_before() {
     let replica = opened()
         .rename(at(DAY + 1_000), &table("people"), &table("persons"))
-        .insert(
+        .insert_row(
             at(DAY + 2_000),
             &table("persons"),
             &[("id", 2.into()), ("name", "Bob".into())],
