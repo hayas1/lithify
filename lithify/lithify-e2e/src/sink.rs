@@ -3,6 +3,8 @@ use std::fmt::{self, Display, Formatter};
 
 use chrono::DateTime;
 use duckdb::types::{TimeUnit, Value};
+use google_cloud_bigquery::error::RowError;
+use google_cloud_bigquery::query::Row as BigQueryRow;
 
 use lithify_artifact::snapshot::Snapshot;
 use lithify_build::artifact::UnbuildableArtifact;
@@ -21,7 +23,7 @@ use lithify_protocol::sink::bigquery::client::BigQueryClient;
 use lithify_protocol::sink::duckdb::client::DuckDbClient;
 use lithify_protocol::{BigQueryWarehouse, DuckDbWarehouse};
 use lithify_schema::listener::OutOfOrder;
-use lithify_schema::model::{TableId, TableModel};
+use lithify_schema::model::{ColumnType, TableId, TableModel};
 use lithify_schema::source::{ChangeLog, ColumnPath};
 use lithify_schema::ts::{Event, Processing, Ts};
 use lithify_schema::window::Window;
@@ -163,15 +165,100 @@ impl Sink for DuckDbClient {
 impl Sink for BigQueryClient {
     async fn landed_since(
         &self,
-        _: &TablePath,
-        _: &ColumnPath,
-        _: Ts<Processing>,
+        topic: &TablePath,
+        processing_time: &ColumnPath,
+        at: Ts<Processing>,
     ) -> Result<u64, Unbuildable> {
-        todo!("count what landed once the bigquery client answers queries with rows")
+        if !self.exists(topic).await? {
+            return Ok(0);
+        }
+
+        let warehouse = self.warehouse();
+        let counted: Vec<BigQueryCells> = self
+            .records(&SqlString::from(format!(
+                "SELECT COUNT(*) FROM {} WHERE {} >= {}",
+                warehouse.table_ref(topic),
+                warehouse.path(processing_time),
+                at.milliseconds_since_epoch()
+            )))
+            .await?;
+
+        Ok(counted
+            .first()
+            .and_then(|cells| cells.0.first())
+            .and_then(wkt::Value::as_u64)
+            .unwrap_or_default())
     }
 
-    async fn rows(&self, _: &TablePath, _: &TableModel) -> Result<Rows, Unbuildable> {
-        todo!("read the rows once the bigquery client answers queries with rows")
+    async fn rows(&self, table: &TablePath, model: &TableModel) -> Result<Rows, Unbuildable> {
+        let read: Vec<BigQueryCells> = self.records(&self.select(table, model)).await?;
+
+        Ok(read
+            .iter()
+            .map(|cells| cells.0.iter().map(Cell::from).collect())
+            .collect())
+    }
+
+    fn select(&self, table: &TablePath, model: &TableModel) -> SqlString {
+        let warehouse = self.warehouse();
+        let columns: Vec<String> = model
+            .columns()
+            .map(|column| {
+                let read = warehouse.column_ref(column.name());
+
+                match column.column_type() {
+                    ColumnType::Timestamp => {
+                        format!("FORMAT_DATETIME('{INSTANT}', {read})")
+                    }
+                    ColumnType::ZonedTimestamp => {
+                        format!("FORMAT_TIMESTAMP('{INSTANT}', {read}, 'UTC')")
+                    }
+                    _ => read.to_string(),
+                }
+            })
+            .collect();
+
+        SqlString::from(format!(
+            "SELECT {} FROM {}",
+            columns.join(", "),
+            warehouse.table_ref(table)
+        ))
+    }
+}
+
+/// How an instant reads in BigQuery, so it reads the same as the DuckDB sink renders it.
+const INSTANT: &str = "%Y-%m-%d %H:%M:%E6S";
+
+/// The cells of a BigQuery row in the order the query selected them.
+struct BigQueryCells(Vec<wkt::Value>);
+
+impl TryFrom<BigQueryRow> for BigQueryCells {
+    type Error = RowError;
+
+    fn try_from(row: BigQueryRow) -> Result<Self, Self::Error> {
+        let mut cells = Vec::new();
+
+        loop {
+            match row.try_get::<wkt::Value, _>(cells.len()) {
+                Ok(cell) => cells.push(cell),
+                Err(RowError::ColumnNotFound(_) | RowError::IndexOutOfRange { .. }) => {
+                    return Ok(Self(cells));
+                }
+                Err(unread) => return Err(unread),
+            }
+        }
+    }
+}
+
+impl From<&wkt::Value> for Cell {
+    fn from(value: &wkt::Value) -> Self {
+        match value {
+            wkt::Value::Null => Self::Missing,
+            wkt::Value::Bool(read) => Self::Read(u8::from(*read).to_string()),
+            wkt::Value::Number(read) => Self::Read(read.to_string()),
+            wkt::Value::String(read) => Self::Read(read.clone()),
+            read => Self::Read(read.to_string()),
+        }
     }
 }
 
@@ -441,5 +528,35 @@ impl From<Infallible> for Unbuildable {
 impl From<OutOfOrder> for Unbuildable {
     fn from(cause: OutOfOrder) -> Self {
         Self::OutOfOrder(cause)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bigquery_cell_reads_as_the_duckdb_sink_renders_it() {
+        let cells: Vec<Cell> = [
+            wkt::Value::Null,
+            wkt::Value::Bool(true),
+            wkt::Value::from(42),
+            wkt::Value::from(1.5),
+            wkt::Value::from("1990-01-01"),
+        ]
+        .iter()
+        .map(Cell::from)
+        .collect();
+
+        assert_eq!(
+            cells,
+            [
+                Cell::Missing,
+                Cell::Read("1".to_owned()),
+                Cell::Read("42".to_owned()),
+                Cell::Read("1.5".to_owned()),
+                Cell::Read("1990-01-01".to_owned()),
+            ]
+        );
     }
 }

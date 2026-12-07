@@ -84,7 +84,7 @@ impl<R> BigQueryClient<R> {
         }
     }
 
-    async fn records<T>(&self, query: &SqlString) -> Result<Vec<T>, Unqueryable>
+    pub async fn records<T>(&self, query: &SqlString) -> Result<Vec<T>, Unqueryable>
     where
         T: TryFrom<Row, Error = RowError>,
     {
