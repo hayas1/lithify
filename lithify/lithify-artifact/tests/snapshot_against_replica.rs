@@ -120,7 +120,7 @@ async fn a_snapshot_holds_what_the_source_held_as_its_window_closed() {
 async fn a_snapshot_holds_a_column_added_within_its_window_as_the_source_held_it() {
     let tier = ColumnModel::new("tier", "VARCHAR", ColumnType::Text, true, Some("gold"));
     let replica = replica()
-        .add_column(at(DAY + 4_000), people().id(), tier)
+        .add_column(at(DAY + 4_000), people().id(), tier, None)
         .update(
             at(DAY + 5_000),
             people().id(),
@@ -386,7 +386,7 @@ async fn a_snapshot_casts_a_column_retyped_within_its_window_as_the_source_did()
             people().id(),
             &[("id", 1.into()), ("name", "7".into())],
         )
-        .modify_column(at(DAY + 5_000), people().id(), number("name"));
+        .modify_column(at(DAY + 5_000), people().id(), number("name"), None);
 
     let (shards, built) = two_days(&replica).await;
 
@@ -547,7 +547,7 @@ async fn changes_in_the_instant_of_a_schema_change_fall_on_the_side_their_positi
             people().id(),
             &[("id", 1.into()), ("name", "Before".into())],
         )
-        .add_column(at(DAY + 4_000), people().id(), tier)
+        .add_column(at(DAY + 4_000), people().id(), tier, None)
         .update(
             at(DAY + 4_000),
             people().id(),
@@ -568,7 +568,7 @@ async fn changes_in_the_instant_of_a_schema_change_fall_on_the_side_their_positi
 
 fn nicknamed_after_a_drop() -> Replica {
     replica()
-        .add_column(at(DAY + 4_000), people().id(), text("nickname"))
+        .add_column(at(DAY + 4_000), people().id(), text("nickname"), None)
         .update(
             at(DAY + 4_500),
             people().id(),

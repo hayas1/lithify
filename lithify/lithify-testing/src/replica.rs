@@ -261,15 +261,16 @@ impl ColumnDdl {
     }
 
     pub fn placed(self, at: Position) -> Self {
+        self.positioned(Some(at))
+    }
+
+    fn positioned(self, position: Option<Position>) -> Self {
         match self {
-            Self::Add { column, .. } => Self::Add {
-                column,
-                position: Some(at),
-            },
+            Self::Add { column, .. } => Self::Add { column, position },
             Self::Change { from, column, .. } => Self::Change {
                 from,
                 column,
-                position: Some(at),
+                position,
             },
             unplaced @ (Self::Drop(_) | Self::Rename { .. } | Self::Rekey(_)) => unplaced,
         }
@@ -323,8 +324,19 @@ impl Replica {
         self.alter(at, table, vec![change])
     }
 
-    pub fn add_column(self, at: Ts<Event>, table: &TableId, column: ColumnModel) -> Self {
-        self.alter_one(at, table, ColumnDdl::add(column))
+    /// Adds `column` at `position`, or last given `None`, as `ADD COLUMN ... [FIRST | AFTER]` does.
+    pub fn add_column(
+        self,
+        at: Ts<Event>,
+        table: &TableId,
+        column: ColumnModel,
+        position: impl Into<Option<Position>>,
+    ) -> Self {
+        self.alter_one(
+            at,
+            table,
+            ColumnDdl::add(column).positioned(position.into()),
+        )
     }
 
     pub fn drop_column(self, at: Ts<Event>, table: &TableId, name: &str) -> Self {
@@ -335,18 +347,33 @@ impl Replica {
         self.alter_one(at, table, ColumnDdl::rename(from, to))
     }
 
-    pub fn modify_column(self, at: Ts<Event>, table: &TableId, column: ColumnModel) -> Self {
-        self.alter_one(at, table, ColumnDdl::modify(column))
+    /// Retypes `column` and moves it to `position`, or leaves it where it was given `None`.
+    pub fn modify_column(
+        self,
+        at: Ts<Event>,
+        table: &TableId,
+        column: ColumnModel,
+        position: impl Into<Option<Position>>,
+    ) -> Self {
+        self.alter_one(
+            at,
+            table,
+            ColumnDdl::modify(column).positioned(position.into()),
+        )
     }
 
+    /// Renames and retypes `from` into `column` and moves it to `position`, or leaves it where
+    /// it was given `None`.
     pub fn change_column(
         self,
         at: Ts<Event>,
         table: &TableId,
         from: &str,
         column: ColumnModel,
+        position: impl Into<Option<Position>>,
     ) -> Self {
-        self.alter_one(at, table, ColumnDdl::change(from, column))
+        let change = ColumnDdl::change(from, column).positioned(position.into());
+        self.alter_one(at, table, change)
     }
 
     pub fn rekey(self, at: Ts<Event>, table: &TableId, key: &[&str]) -> Self {
@@ -978,7 +1005,7 @@ mod tests {
     #[test]
     fn a_column_added_fills_the_rows_already_there_with_its_default() {
         let tier = ColumnModel::new("tier", "VARCHAR", ColumnType::Text, true, Some("gold"));
-        let replica = replica().add_column(at(5), &people(), tier);
+        let replica = replica().add_column(at(5), &people(), tier, None);
 
         assert_eq!(
             replica.dump(at(6)).rows(&people()),
@@ -993,15 +1020,12 @@ mod tests {
     #[test]
     fn a_column_added_lands_where_the_statement_placed_it() {
         let replica = created()
-            .alter_one(
-                at(1),
-                &people(),
-                ColumnDdl::add(text("tier")).placed(Position::First),
-            )
-            .alter_one(
+            .add_column(at(1), &people(), text("tier"), Position::First)
+            .add_column(
                 at(2),
                 &people(),
-                ColumnDdl::add(text("email")).placed(Position::After("id".into())),
+                text("email"),
+                Position::After("id".into()),
             );
 
         assert_eq!(
@@ -1047,6 +1071,7 @@ mod tests {
                 at(3),
                 &people(),
                 ColumnModel::new("name", "BIGINT", ColumnType::Int64, true, None),
+                None,
             );
 
         assert_eq!(
@@ -1062,7 +1087,7 @@ mod tests {
     fn a_column_retyped_into_text_holds_its_numbers_as_text() {
         let replica = created()
             .insert(at(1), &people(), &[("id", 1.into())])
-            .modify_column(at(2), &people(), text("id"));
+            .modify_column(at(2), &people(), text("id"), None);
 
         assert_eq!(
             replica.dump(at(3)).rows(&people()),
@@ -1072,11 +1097,8 @@ mod tests {
 
     #[test]
     fn a_column_changed_is_renamed_retyped_and_moved_at_once() {
-        let replica = replica().alter_one(
-            at(5),
-            &people(),
-            ColumnDdl::change("name", text("label")).placed(Position::First),
-        );
+        let replica =
+            replica().change_column(at(5), &people(), "name", text("label"), Position::First);
 
         assert_eq!(names(&replica, 6, &people()), ["label", "id"]);
         assert_eq!(
