@@ -254,6 +254,7 @@ impl<'a> Alteration<'a> {
         change: &'a SchemaChange<P>,
     ) -> Vec<Self> {
         let lineage = ColumnLineage::traced(before, after.id(), change);
+        lineage.warn_of_unread_rename(after, change);
         let dropped = lineage
             .carried(after)
             .filter(|(_, column)| column.is_none())
@@ -291,40 +292,6 @@ impl<'a> Alteration<'a> {
             .chain(added)
             .chain(rekeyed)
             .collect()
-    }
-
-    fn warn_of_unread_rename<P>(alterations: &[Self], table: &TableId, change: &SchemaChange<P>) {
-        let read_as_dropped: Vec<&ColumnName> = change
-            .column_hints(table)
-            .filter_map(|hint| match hint {
-                DdlHint::ColumnDrop { column, .. } => Some(column),
-                DdlHint::ColumnRename { .. } | DdlHint::TableRename { .. } => None,
-            })
-            .collect();
-        let dropped: Vec<&str> = alterations
-            .iter()
-            .filter_map(Self::as_column_dropped)
-            .filter(|column| !read_as_dropped.contains(&column.name()))
-            .map(|column| column.name().as_str())
-            .collect();
-        let added: Vec<&str> = alterations
-            .iter()
-            .filter_map(Self::as_column_added)
-            .map(|column| column.name().as_str())
-            .collect();
-
-        if !dropped.is_empty() && !added.is_empty() {
-            tracing::warn!(
-                table = %table,
-                ?dropped,
-                ?added,
-                statement = change.statement(),
-                "one statement dropped and added columns; if it renamed a column the dialect could \
-                 not read, the column it became is filled as an added one rather than with the \
-                 values it had, so carry them over by hand from the shard the window folds onto \
-                 and the change log before the statement"
-            );
-        }
     }
 
     pub fn as_column_added(&self) -> Option<&'a ColumnModel> {
@@ -418,6 +385,33 @@ impl<'a> ColumnLineage<'a> {
         }
 
         Self { names }
+    }
+
+    fn warn_of_unread_rename<P>(&self, after: &TableModel, change: &SchemaChange<P>) {
+        let dropped: Vec<&str> = self
+            .names
+            .iter()
+            .filter(|&&(_, name)| name.is_some_and(|name| after.column(name).is_none()))
+            .map(|&(previous, _)| previous.name().as_str())
+            .collect();
+        let added: Vec<&str> = after
+            .columns()
+            .filter(|column| !self.holds(column.name()))
+            .map(|column| column.name().as_str())
+            .collect();
+
+        if !dropped.is_empty() && !added.is_empty() {
+            tracing::warn!(
+                table = %after.id(),
+                ?dropped,
+                ?added,
+                statement = change.statement(),
+                "one statement dropped and added columns; if it renamed a column the dialect could \
+                 not read, the column it became is filled as an added one rather than with the \
+                 values it had, so carry them over by hand from the shard the window folds onto \
+                 and the change log before the statement"
+            );
+        }
     }
 
     fn carried(
@@ -670,7 +664,6 @@ impl<P: Position> CatalogModel<P> {
             return self.create(context, change, after, Appearance::Discovered, listener);
         };
         let alterations = Alteration::between(&before, after, change);
-        Alteration::warn_of_unread_rename(&alterations, after.id(), change);
 
         if !alterations.is_empty() {
             listener.table_altered(

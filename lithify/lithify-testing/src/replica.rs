@@ -317,7 +317,7 @@ impl Replica {
         )
     }
 
-    pub fn alter_one(self, at: Ts<Event>, table: &TableId, change: ColumnDdl) -> Self {
+    fn alter_one(self, at: Ts<Event>, table: &TableId, change: ColumnDdl) -> Self {
         self.alter(at, table, &[change])
     }
 

@@ -1,7 +1,7 @@
 pub mod config;
+pub mod ddl_hint;
 pub mod mysql;
 pub mod postgres;
-pub mod rename;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ use lithify_schema::source::ColumnPath;
 use lithify_schema::ts::Ts;
 
 use super::CdcFormat;
-use rename::RenameReader;
+use ddl_hint::DdlHintReader;
 
 pub trait Dialect {
     type Source;
@@ -34,7 +34,7 @@ pub trait Dialect {
     fn syntax(&self) -> Self::Syntax;
 
     fn hints(&self, ddl: &str, schema: &str) -> Vec<DdlHint> {
-        RenameReader::new(self.syntax()).read(ddl, schema)
+        DdlHintReader::new(self.syntax()).read(ddl, schema)
     }
 }
 

@@ -4,11 +4,11 @@ use sqlparser::parser::Parser;
 use lithify_schema::event::DdlHint;
 use lithify_schema::model::TableId;
 
-pub struct RenameReader<S> {
+pub struct DdlHintReader<S> {
     dialect: S,
 }
 
-impl<S: sqlparser::dialect::Dialect> RenameReader<S> {
+impl<S: sqlparser::dialect::Dialect> DdlHintReader<S> {
     pub fn new(dialect: S) -> Self {
         Self { dialect }
     }
