@@ -30,27 +30,38 @@ pub enum Hint {
         from: ColumnName,
         to: ColumnName,
     },
+    ColumnDrop {
+        table: TableId,
+        column: ColumnName,
+    },
 }
 
 impl Hint {
     pub fn ids(&self) -> Vec<&TableId> {
         match self {
             Self::TableRename { from, to } => vec![from, to],
-            Self::ColumnRename { table, .. } => vec![table],
+            Self::ColumnRename { table, .. } | Self::ColumnDrop { table, .. } => vec![table],
         }
     }
 
     pub fn as_table_rename(&self) -> Option<(&TableId, &TableId)> {
         match self {
             Self::TableRename { from, to } => Some((from, to)),
-            Self::ColumnRename { .. } => None,
+            Self::ColumnRename { .. } | Self::ColumnDrop { .. } => None,
         }
     }
 
     pub fn as_column_rename(&self) -> Option<(&TableId, &ColumnName, &ColumnName)> {
         match self {
-            Self::TableRename { .. } => None,
+            Self::TableRename { .. } | Self::ColumnDrop { .. } => None,
             Self::ColumnRename { table, from, to } => Some((table, from, to)),
+        }
+    }
+
+    fn column_table(&self) -> Option<&TableId> {
+        match self {
+            Self::TableRename { .. } => None,
+            Self::ColumnRename { table, .. } | Self::ColumnDrop { table, .. } => Some(table),
         }
     }
 }
@@ -86,20 +97,17 @@ impl<P> SchemaChange<P> {
         self.hints.iter()
     }
 
-    pub fn column_renames<'a>(
-        &'a self,
-        table: &'a TableId,
-    ) -> impl Iterator<Item = (&'a ColumnName, &'a ColumnName)> {
+    pub fn column_hints<'a>(&'a self, table: &'a TableId) -> impl Iterator<Item = &'a Hint> {
         let renamed_to = move |id: &TableId| {
             self.hints()
                 .filter_map(Hint::as_table_rename)
                 .any(|(from, to)| from == id && to == table)
         };
 
-        self.hints()
-            .filter_map(Hint::as_column_rename)
-            .filter(move |(renamed, ..)| *renamed == table || renamed_to(renamed))
-            .map(|(_, from, to)| (from, to))
+        self.hints().filter(move |hint| {
+            hint.column_table()
+                .is_some_and(|hinted| hinted == table || renamed_to(hinted))
+        })
     }
 
     pub fn new(

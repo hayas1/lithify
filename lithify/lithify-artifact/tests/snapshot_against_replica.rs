@@ -581,3 +581,68 @@ async fn changes_in_the_instant_of_a_schema_change_fall_on_the_side_their_positi
         held(&replica, *day(1).to(), people().id())
     );
 }
+
+fn nicknamed_after_a_drop() -> Replica {
+    replica()
+        .alter(
+            at(DAY + 4_000),
+            people().id(),
+            vec![ColumnDdl::add(text("nickname"))],
+        )
+        .update(
+            at(DAY + 4_500),
+            people().id(),
+            &[
+                ("id", 1.into()),
+                ("name", "Ally".into()),
+                ("nickname", "Al".into()),
+            ],
+        )
+        .alter(
+            at(DAY + 5_000),
+            people().id(),
+            vec![
+                ColumnDdl::drop("nickname"),
+                ColumnDdl::rename("name", "nickname"),
+            ],
+        )
+        .insert(
+            at(DAY + 6_000),
+            people().id(),
+            &[("id", 4.into()), ("nickname", "Dee".into())],
+        )
+}
+
+#[tokio::test]
+async fn a_snapshot_carries_a_column_renamed_onto_the_name_of_one_dropped_by_the_same_statement() {
+    let replica = nicknamed_after_a_drop();
+
+    let (shards, built) = two_days(&replica).await;
+
+    assert_eq!(
+        shards.rows(of(&built, people().id())),
+        held(&replica, *day(1).to(), people().id())
+    );
+}
+
+#[tokio::test]
+async fn a_snapshot_fills_a_column_dropped_and_added_again_by_one_statement_as_the_source_did() {
+    let replica = replica()
+        .alter(
+            at(DAY + 4_000),
+            people().id(),
+            vec![ColumnDdl::drop("name"), ColumnDdl::add(text("name"))],
+        )
+        .insert(
+            at(DAY + 5_000),
+            people().id(),
+            &[("id", 4.into()), ("name", "Dee".into())],
+        );
+
+    let (shards, built) = two_days(&replica).await;
+
+    assert_eq!(
+        shards.rows(of(&built, people().id())),
+        held(&replica, *day(1).to(), people().id())
+    );
+}

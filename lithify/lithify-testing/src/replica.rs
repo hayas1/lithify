@@ -158,7 +158,7 @@ impl Ddl {
                         from: table.clone(),
                         to: renamed.clone(),
                     })
-                    .chain(changes.iter().filter_map(|change| change.renaming(table)))
+                    .chain(changes.iter().filter_map(|change| change.hint(table)))
                     .collect(),
             ),
         };
@@ -240,11 +240,17 @@ impl ColumnDdl {
         Self::Rekey(key.iter().map(|&column| column.into()).collect())
     }
 
-    fn renaming(&self, table: &TableId) -> Option<Hint> {
+    fn hint(&self, table: &TableId) -> Option<Hint> {
         let (from, to) = match self {
             Self::Rename { from, to } => (from, to),
             Self::Change { from, column, .. } if from != column.name() => (from, column.name()),
-            Self::Add { .. } | Self::Drop(_) | Self::Change { .. } | Self::Rekey(_) => return None,
+            Self::Drop(column) => {
+                return Some(Hint::ColumnDrop {
+                    table: table.clone(),
+                    column: column.clone(),
+                });
+            }
+            Self::Add { .. } | Self::Change { .. } | Self::Rekey(_) => return None,
         };
 
         Some(Hint::ColumnRename {

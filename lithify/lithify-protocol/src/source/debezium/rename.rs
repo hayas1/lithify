@@ -40,7 +40,7 @@ impl<S: sqlparser::dialect::Dialect> RenameReader<S> {
         let columns = alter
             .operations
             .iter()
-            .filter_map(|operation| Self::column(operation, &table));
+            .flat_map(|operation| Self::columns(operation, &table));
         let tables = alter
             .operations
             .iter()
@@ -49,7 +49,7 @@ impl<S: sqlparser::dialect::Dialect> RenameReader<S> {
         columns.chain(tables).collect()
     }
 
-    fn column(operation: &AlterTableOperation, table: &TableId) -> Option<Hint> {
+    fn columns(operation: &AlterTableOperation, table: &TableId) -> Vec<Hint> {
         let (from, to) = match operation {
             AlterTableOperation::RenameColumn {
                 old_column_name,
@@ -58,14 +58,26 @@ impl<S: sqlparser::dialect::Dialect> RenameReader<S> {
             AlterTableOperation::ChangeColumn {
                 old_name, new_name, ..
             } => (old_name, new_name),
-            _ => return None,
+            AlterTableOperation::DropColumn { column_names, .. } => {
+                return column_names
+                    .iter()
+                    .map(|column| Hint::ColumnDrop {
+                        table: table.clone(),
+                        column: column.value.clone().into(),
+                    })
+                    .collect();
+            }
+            _ => return Vec::new(),
         };
 
-        (from != to).then(|| Hint::ColumnRename {
-            table: table.clone(),
-            from: from.value.clone().into(),
-            to: to.value.clone().into(),
-        })
+        (from != to)
+            .then(|| Hint::ColumnRename {
+                table: table.clone(),
+                from: from.value.clone().into(),
+                to: to.value.clone().into(),
+            })
+            .into_iter()
+            .collect()
     }
 
     fn table(operation: &AlterTableOperation, table: &TableId, schema: &str) -> Option<Hint> {
