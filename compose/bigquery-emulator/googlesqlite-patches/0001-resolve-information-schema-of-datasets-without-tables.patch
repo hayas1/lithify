@@ -1,0 +1,52 @@
+diff --git a/internal/analyzer.go b/internal/analyzer.go
+index 159701c..2442255 100644
+--- a/internal/analyzer.go
++++ b/internal/analyzer.go
+@@ -1303,6 +1303,7 @@ func (a *Analyzer) preRegisterWildcardTables(stmt googlesql.ASTStatementNode) {
+ 		if len(ids) == 0 {
+ 			return nil
+ 		}
++		a.catalog.registerInfoSchemaByPath(ids)
+ 		last := ids[len(ids)-1]
+ 		if last == "" || last[len(last)-1] != '*' {
+ 			return nil
+diff --git a/internal/info_schema_catalog.go b/internal/info_schema_catalog.go
+index c056eb7..ca93be6 100644
+--- a/internal/info_schema_catalog.go
++++ b/internal/info_schema_catalog.go
+@@ -2,6 +2,7 @@ package internal
+ 
+ import (
+ 	"fmt"
++	"strings"
+ 
+ 	googlesql "github.com/goccy/go-googlesql"
+ )
+@@ -42,6 +43,27 @@ func (c *Catalog) ensureInfoSchemaForDataset(project, dataset string) error {
+ 	return nil
+ }
+ 
++// registerInfoSchemaByPath makes the INFORMATION_SCHEMA views of the
++// dataset a table path names resolvable before the statement is
++// analyzed, so a dataset that holds no table yet answers them with no
++// rows, as BigQuery does, rather than with "Table not found".
++func (c *Catalog) registerInfoSchemaByPath(path []string) {
++	path = c.normalizeTablePath(path)
++	for i := 1; i < len(path); i++ {
++		if !strings.EqualFold(path[i], "INFORMATION_SCHEMA") {
++			continue
++		}
++		project := ""
++		if i >= 2 {
++			project = path[i-2]
++		}
++		c.mu.Lock()
++		_ = c.ensureInfoSchemaForDataset(project, path[i-1])
++		c.mu.Unlock()
++		return
++	}
++}
++
+ // registerInfoSchemaView builds a SimpleTable mirroring view.Columns,
+ // aliases it under every name path the analyzer might descend through
+ // (similar to addTableSpecRecursiveImpl), and stores its meta so the
