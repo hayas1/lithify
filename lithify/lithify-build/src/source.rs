@@ -4,7 +4,7 @@ use lithify_schema::listener::{CatalogModel, OutOfOrder};
 use lithify_schema::model::{TableId, TableModel};
 use lithify_schema::position::Position;
 use lithify_schema::source::{ChangeLog, ColumnPath, SchemaHistory};
-use lithify_schema::ts::{Event, Ts};
+use lithify_schema::ts::{Event, Processing, Ts};
 use lithify_schema::window::Window;
 
 pub trait SchemaChangeLog: ChangeLog {
@@ -73,34 +73,59 @@ impl SchemaHistoryRead for ReplayedStatements {
     }
 }
 
+// A table read off the rows that landed of it: shaped as they show it, and appearing with the
+// first of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LandedTable {
+    pub model: TableModel,
+    pub first_event: Ts<Event>,
+    pub first_processing: Ts<Processing>,
+}
+
 // For a source whose connector publishes no schema change, as the PostgreSQL connector of Debezium
-// does not: the tables standing when a window opens are those whose rows landed, shaped as the
-// rows show them and taken to have stood so from the earliest position on, and no schema change
-// falls within it.
+// does not: each table whose rows landed is taken to have been captured, in the shape its rows
+// show, as its first row was, and never to change after. Its first row is a row of the snapshot
+// the connector took, or its first insert, so the change log holds it from the start the way it
+// holds a table the connector of MySQL captured.
 pub struct LandedTables;
 
 impl SchemaHistoryRead for LandedTables {
     async fn history<K, L, E>(
         client: &K,
         log: &L,
-        _: &Window,
+        window: &Window,
     ) -> Result<SchemaHistory<L::Position>, E>
     where
         K: SchemaChangeStream<L> + ?Sized,
         L: SchemaChangeLog + LandedShape,
         K::Error: Into<E>,
     {
-        let tables = client.landed_tables(log).await.map_err(Into::into)?;
-        let standing = SchemaChange::new(
-            log.earliest(),
-            Ts::epoch(),
-            "",
-            tables.into_iter().map(TableChange::Created).collect(),
-            Vec::new(),
-        )
-        .captured();
+        let mut tables = client.landed_tables(log).await.map_err(Into::into)?;
+        tables.sort_by_key(|table| (table.first_processing, table.first_event));
+        let (mut opened, mut within) = (Vec::new(), Vec::new());
 
-        Ok(SchemaHistory::new(vec![standing], Vec::new()))
+        for table in tables {
+            if table.first_event >= *window.to() {
+                continue;
+            }
+            // The earliest position orders the appearance ahead of every row of the table, the
+            // first included, which it shares its processing time with.
+            let captured = SchemaChange::new(
+                log.earliest(),
+                table.first_processing,
+                "",
+                vec![TableChange::Created(table.model)],
+                Vec::new(),
+            )
+            .captured();
+
+            match table.first_event < *window.from() {
+                true => opened.push(captured),
+                false => within.push(captured),
+            }
+        }
+
+        Ok(SchemaHistory::new(opened, within))
     }
 }
 
@@ -142,7 +167,7 @@ pub trait SchemaChangeStream<L: SchemaChangeLog + LandedShape> {
     ) -> Result<Self::Changes<'a>, Self::Error>;
 
     // The tables whose row changes landed, each shaped as its rows show it.
-    async fn landed_tables(&self, log: &L) -> Result<Vec<TableModel>, Self::Error>;
+    async fn landed_tables(&self, log: &L) -> Result<Vec<LandedTable>, Self::Error>;
 
     async fn each_schema_change<E>(
         &self,
