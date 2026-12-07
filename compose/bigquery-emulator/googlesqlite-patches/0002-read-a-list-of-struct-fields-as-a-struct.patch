@@ -1,0 +1,31 @@
+diff --git a/internal/value/value_array.go b/internal/value/value_array.go
+index a47a048..552d6f7 100644
+--- a/internal/value/value_array.go
++++ b/internal/value/value_array.go
+@@ -180,8 +180,25 @@ func (av *ArrayValue) ToArray() (*ArrayValue, error) {
+ 	return av, nil
+ }
+ 
++// ToStruct reads an array of structs as one struct holding all their
++// fields in order, which is how the bigquery-emulator binds a STRUCT
++// value: a list of single-field structs. CastValue merges that form for
++// a STRUCT column, but a STRUCT nested in an ARRAY element is not cast
++// (the element type is not reachable), so it arrives here still a list.
+ func (av *ArrayValue) ToStruct() (*StructValue, error) {
+-	return nil, fmt.Errorf("failed to convert struct from array %v", av)
++	ret := &StructValue{M: map[string]Value{}}
++	for _, elem := range av.Values {
++		st, ok := elem.(*StructValue)
++		if !ok {
++			return nil, fmt.Errorf("failed to convert struct from array %v", av)
++		}
++		ret.Keys = append(ret.Keys, st.Keys...)
++		ret.Values = append(ret.Values, st.Values...)
++		for i, k := range st.Keys {
++			ret.M[k] = st.Values[i]
++		}
++	}
++	return ret, nil
+ }
+ 
+ func (av *ArrayValue) ToJSON() (string, error) {

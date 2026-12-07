@@ -101,6 +101,7 @@ The Aiven BigQuery sink has no setting for the API endpoint, so the emulator is 
   - `0004-create-schema-creates-the-dataset.patch` adds the dataset a `CREATE SCHEMA` statement names, which lithify issues before it writes a dataset.
 - The emulator's SQL engine, googlesqlite, is built from the pinned upstream source with `compose/bigquery-emulator/googlesqlite-patches` applied, and the emulator is pointed at it with `go mod edit -replace`:
   - `0001-resolve-information-schema-of-datasets-without-tables.patch` resolves `<dataset>.INFORMATION_SCHEMA` before any table lands in the dataset, which lithify queries to check whether a table exists. Its test is `0004`'s second test, in the emulator.
+  - `0002-read-a-list-of-struct-fields-as-a-struct.patch` reads a RECORD nested in a REPEATED RECORD that was streamed in, as the connector streams Debezium's `tableChanges`. The emulator binds a RECORD as a list of single-field structs, which googlesqlite merges for a RECORD column but not inside an array element, so `SELECT *` on the schema change table failed. Its test is the emulator patch `0005-test-streamed-record-in-repeated-record.patch`.
 
 The emulator's `_PARTITIONTIME` is the query time rather than a stored value, and it rejects partition decorators (`table$YYYYMMDD`), so `bigQueryPartitionDecorator` is off. Real BigQuery assigns streamed rows to the same ingestion-day partition without it.
 
