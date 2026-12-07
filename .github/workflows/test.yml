@@ -43,9 +43,15 @@ jobs:
         run: scripts/install-clients.sh -y libduckdb
 
       - name: Cache the Rust build
-        uses: Swatinem/rust-cache@v2
+        uses: actions/cache@v4
         with:
-          workspaces: lithify
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            lithify/target
+          key: e2e-cargo-${{ runner.os }}-${{ hashFiles('lithify/Cargo.lock') }}
+          restore-keys: e2e-cargo-${{ runner.os }}-
 
       - name: Build the scenario runner
         working-directory: lithify
