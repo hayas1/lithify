@@ -1,0 +1,49 @@
+# One ALTER drops a column and renames another onto its name. Debezium writes the statement as
+# one schema change event, and the snapshot carries the renamed column's values, not the
+# dropped one's.
+
+[pipeline]
+path = "../../../compose/lithify/mysql"
+
+[source.primary]
+url = "mysql://root:root@mysql:3306/shop"
+
+[sink.duckdb_s3]
+
+[setup]
+source.primary.query = [
+    "CREATE TABLE IF NOT EXISTS shop.nicknames (id BIGINT PRIMARY KEY, nickname VARCHAR(64), alias VARCHAR(64))",
+]
+
+[cleanup]
+source.primary.query = [
+    "DROP TABLE IF EXISTS shop.nicknames",
+]
+sink.duckdb_s3.query = [
+    "DROP TABLE IF EXISTS mysql_shop.nicknames",
+]
+
+[[step]]
+name = "rows before the statement"
+source.primary.query = [
+    "INSERT INTO shop.nicknames VALUES (1, 'Al', 'Ally'), (2, 'Bo', NULL)",
+]
+build = [
+    { snapshot = { sink = "duckdb_s3", source = "primary", table = "shop.nicknames" } },
+]
+assert = [
+    { snapshot = { sink = "duckdb_s3", source = "primary", table = "shop.nicknames" } },
+]
+
+[[step]]
+name = "a column renamed onto the name of one dropped by the same statement"
+source.primary.query = [
+    "ALTER TABLE shop.nicknames DROP COLUMN nickname, RENAME COLUMN alias TO nickname",
+    "INSERT INTO shop.nicknames VALUES (3, 'Cy')",
+]
+build = [
+    { snapshot = { sink = "duckdb_s3", source = "primary", table = "shop.nicknames" } },
+]
+assert = [
+    { snapshot = { sink = "duckdb_s3", source = "primary", table = "shop.nicknames" } },
+]
