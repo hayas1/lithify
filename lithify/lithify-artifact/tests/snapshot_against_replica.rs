@@ -12,7 +12,7 @@ use lithify_pipeline::schedule::{Schedule, Timeline};
 use lithify_schema::model::{ColumnModel, ColumnType, TableId, TableModel};
 use lithify_schema::ts::{Event, Ts};
 use lithify_schema::window::Window;
-use lithify_testing::{CellValue, ColumnDdl, Placed, Replica, Row, Shards};
+use lithify_testing::{CellValue, ColumnDdl, Position, Replica, Row, Shards};
 
 const DAY: i64 = 86_400_000;
 
@@ -403,8 +403,8 @@ async fn a_snapshot_lands_each_column_where_the_statements_placed_it() {
             at(DAY + 4_000),
             people().id(),
             vec![
-                ColumnDdl::add(text("tier")).placed(Placed::First),
-                ColumnDdl::change("name", text("label")).placed(Placed::After("tier".into())),
+                ColumnDdl::add(text("tier")).placed(Position::First),
+                ColumnDdl::change("name", text("label")).placed(Position::After("tier".into())),
             ],
         )
         .insert(

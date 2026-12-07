@@ -6,7 +6,9 @@ use lithify_build::sql::SqlString;
 use lithify_protocol::{Debezium, DuckDbWarehouse, Landed, MySql, S3Sink};
 use lithify_schema::model::{ColumnModel, ColumnType, TableId, TableModel};
 
-use crate::replica::{CellValue, ColumnDdl, Ddl, Dml, Mutation, Placed, Replica, ReplicaDump, Row};
+use crate::replica::{
+    CellValue, ColumnDdl, Ddl, Dml, Mutation, Position, Replica, ReplicaDump, Row,
+};
 
 pub struct ReplicaLanding<'a> {
     replica: &'a Replica,
@@ -315,36 +317,36 @@ struct Clause<'a>(&'a ColumnDdl);
 impl std::fmt::Display for Clause<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
-            ColumnDdl::Add { column, placed } => write!(
+            ColumnDdl::Add { column, position } => write!(
                 formatter,
                 "ADD COLUMN {} {}{}",
                 column.name(),
                 column.type_name(),
-                Placement(placed)
+                Placement(position.as_ref())
             ),
             ColumnDdl::Drop(name) => write!(formatter, "DROP COLUMN {name}"),
             ColumnDdl::Rename { from, to } => write!(formatter, "RENAME COLUMN {from} TO {to}"),
             ColumnDdl::Change {
                 from,
                 column,
-                placed,
+                position,
             } if from == column.name() => write!(
                 formatter,
                 "MODIFY COLUMN {} {}{}",
                 column.name(),
                 column.type_name(),
-                Placement(placed)
+                Placement(position.as_ref())
             ),
             ColumnDdl::Change {
                 from,
                 column,
-                placed,
+                position,
             } => write!(
                 formatter,
                 "CHANGE COLUMN {from} {} {}{}",
                 column.name(),
                 column.type_name(),
-                Placement(placed)
+                Placement(position.as_ref())
             ),
             ColumnDdl::Rekey(key) => write!(
                 formatter,
@@ -358,14 +360,14 @@ impl std::fmt::Display for Clause<'_> {
     }
 }
 
-struct Placement<'a>(&'a Placed);
+struct Placement<'a>(Option<&'a Position>);
 
 impl std::fmt::Display for Placement<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
-            Placed::Kept | Placed::Last => Ok(()),
-            Placed::First => write!(formatter, " FIRST"),
-            Placed::After(column) => write!(formatter, " AFTER {column}"),
+            None => Ok(()),
+            Some(Position::First) => write!(formatter, " FIRST"),
+            Some(Position::After(column)) => write!(formatter, " AFTER {column}"),
         }
     }
 }
