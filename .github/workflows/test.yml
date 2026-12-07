@@ -6,6 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -52,8 +59,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: lithify/target
-          key: e2e-${{ runner.os }}-${{ hashFiles('lithify/**/Cargo.toml') }}
-          restore-keys: e2e-${{ runner.os }}-
+          key: ${{ github.job }}-${{ runner.os }}-${{ hashFiles('lithify/**/Cargo.toml') }}
+          restore-keys: ${{ github.job }}-${{ runner.os }}-
 
       - name: Build the scenario runner
         working-directory: lithify
@@ -99,6 +106,13 @@ jobs:
       - name: Install libduckdb
         working-directory: .
         run: scripts/install-clients.sh -y libduckdb
+
+      - name: Cache the Rust build
+        uses: actions/cache@v4
+        with:
+          path: lithify/target
+          key: ${{ github.job }}-${{ runner.os }}-${{ hashFiles('lithify/**/Cargo.toml') }}
+          restore-keys: ${{ github.job }}-${{ runner.os }}-
 
       - name: Check the formatting
         run: cargo fmt --all --check
