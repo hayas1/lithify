@@ -53,3 +53,8 @@ ulid = "3"
 tracing-subscriber = "0.3"
 toml = "0.9"
 wkt = { package = "google-cloud-wkt", version = "1.7" }
+
+# Full debug info for every dependency made each test binary ~330MB, almost all of it debug info.
+# Our own crates keep it, so they stay debuggable.
+[profile.dev.package."*"]
+debug = false
